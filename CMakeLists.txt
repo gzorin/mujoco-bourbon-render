@@ -10,5 +10,7 @@ set(CMAKE_CXX_STANDARD 17)
 
 find_package(mujoco REQUIRED CONFIG)
 find_package(Bourbon REQUIRED CONFIG)
+find_package(glfw3 REQUIRED CONFIG)
 
 add_subdirectory(src/bourbonrender)
+add_subdirectory(sample)
