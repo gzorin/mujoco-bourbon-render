@@ -2,7 +2,8 @@ add_executable(basicbourbonrender)
 
 target_sources(basicbourbonrender
     PRIVATE
-        basicbourbonrender.cc)
+        basicbourbonrender.cc
+        glfwutils.mm)
 
 target_include_directories(basicbourbonrender
     PRIVATE
@@ -12,4 +13,5 @@ target_include_directories(basicbourbonrender
 target_link_libraries(basicbourbonrender
     PRIVATE
         mujocobourbonrender
-        glfw)
+        glfw
+        Bourbon::BourbonMetalCPP)
