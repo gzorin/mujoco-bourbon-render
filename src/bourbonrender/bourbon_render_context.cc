@@ -1,9 +1,11 @@
 #include <mujoco/mjbourbonrender.h>
 
-#include <Metal/MTLCommandBuffer.hpp>
-#include <Metal/MTLDrawable.hpp>
-#include <Metal/MTLRenderCommandEncoder.hpp>
-#include <Metal/MTLRenderPass.hpp>
+#include <BourbonCore/CommandBuffer.h>
+#include <BourbonCore/CommandQueue.h>
+#include <BourbonCore/DeviceImage.h>
+#include <BourbonCore/Framebuffer.h>
+#include <BourbonCore/RenderCommandEncoder.h>
+#include <BourbonCore/RenderPass.h>
 
 #include <memory>
 
@@ -14,8 +16,8 @@ mjbrContext* mjbr_createContext(
     MTL::CommandQueue* command_queue) {
     auto context = std::make_unique<mjbrContext>();
 
-    context->device.reset(device);
-    context->command_queue.reset(command_queue);
+    context->core_context = std::make_unique<bourbon::CoreContext>(
+        device, command_queue);
 
     return context.release();
 }
@@ -32,21 +34,40 @@ void mjbr_render(
     mjrRect viewport,
     mjvScene* scn,
     const mjbrContext* con) {
-    MTL::shared_ptr<MTL::CommandBuffer> command_buffer(
-        MTL::make_owned(con->command_queue->commandBuffer()));
+    auto command_buffer = bourbon::CommandBuffer::Create(
+        *con->core_context->getCommandQueue(),
+        *con->core_context);
 
-    MTL::shared_ptr<MTL::RenderPassDescriptor> render_pass_descriptor(
-        MTL::make_owned(MTL::RenderPassDescriptor::renderPassDescriptor()));
+    auto metal_viewport = MTL::Viewport {
+        .originX = (double)viewport.left,
+        .originY = (double)viewport.bottom,
+        .width = (double)viewport.width,
+        .height = (double)viewport.height,
+        .znear = 0.0,
+        .zfar = 1.0
+    };
 
-    MTL::RenderPassColorAttachmentDescriptor* color_attachment = render_pass_descriptor->colorAttachments()->object(0);
-    color_attachment->setClearColor(MTL::ClearColor::Make(0.0, 1.0, 0.0, 1.0));
-    color_attachment->setLoadAction(MTL::LoadActionClear);
-    color_attachment->setStoreAction(MTL::StoreActionStore);
-    color_attachment->setTexture(texture);
+    auto render_pass = bourbon::RenderPass::Get(
+        bourbon::RenderPassColorAttachments::Get({
+            bourbon::RenderPassAttachment::Get(
+                texture->pixelFormat(), MTL::LoadActionClear, MTL::StoreActionStore,
+            *con->core_context)
+        }, *con->core_context),
+        *con->core_context);
 
-    MTL::shared_ptr<MTL::RenderCommandEncoder> command_encoder(
-        MTL::make_owned(command_buffer->renderCommandEncoder(render_pass_descriptor.get())));
-    command_encoder->endEncoding();
+    auto framebuffer = bourbon::Framebuffer::Create(
+        render_pass,
+        *con->core_context);
 
-    command_buffer->commit();
+    framebuffer->setColorAttachment(0, bourbon::DeviceImage<2>(texture));
+    framebuffer->setColorClearValue(0, MTL::ClearColor::Make(0.0, 1.0, 0.0, 1.0));
+
+    auto render_command_encoder = bourbon::RenderCommandEncoder::Create(
+        *command_buffer, *framebuffer);
+
+    render_command_encoder->setViewport(metal_viewport);
+
+    render_command_encoder->end();
+
+    command_buffer->submit();
 }
