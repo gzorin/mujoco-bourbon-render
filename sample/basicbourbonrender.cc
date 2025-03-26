@@ -14,6 +14,9 @@
 
 #include <QuartzCore/CAMetalLayer.hpp>
 
+// MuJoCo data structures
+mjbrContext* con = nullptr;
+
 extern "C"
 void glfwInitMetalLayer(GLFWwindow* window, void* metal_layer);
 
@@ -38,32 +41,24 @@ int main(int argc, const char** argv) {
 
     glfwInitMetalLayer(window, (void *)metal_layer.get());
 
+    con = mjbr_createContext(metal_device.get(), command_queue.get());
+
     while (!glfwWindowShouldClose(window)) {
+        // get framebuffer viewport
+        mjrRect viewport = {0, 0, 0, 0};
+        glfwGetFramebufferSize(window, &viewport.width, &viewport.height);
+
         MTL::shared_ptr<CA::MetalDrawable> drawable(
             metal_layer->nextDrawable());
 
-        MTL::shared_ptr<MTL::CommandBuffer> command_buffer(
-            MTL::make_owned(command_queue->commandBuffer()));
-
-        MTL::shared_ptr<MTL::RenderPassDescriptor> render_pass_descriptor(
-            MTL::make_owned(MTL::RenderPassDescriptor::renderPassDescriptor()));
-
-        MTL::RenderPassColorAttachmentDescriptor* color_attachment = render_pass_descriptor->colorAttachments()->object(0);
-        color_attachment->setClearColor(MTL::ClearColor::Make(0.0, 1.0, 0.0, 1.0));
-        color_attachment->setLoadAction(MTL::LoadActionClear);
-        color_attachment->setStoreAction(MTL::StoreActionStore);
-        color_attachment->setTexture(drawable->texture());
-
-        MTL::shared_ptr<MTL::RenderCommandEncoder> command_encoder(
-            MTL::make_owned(command_buffer->renderCommandEncoder(render_pass_descriptor.get())));
-        command_encoder->endEncoding();
-
-        command_buffer->commit();
+        mjbr_render(drawable->texture(), viewport, nullptr, con);
 
         drawable->present();
 
         glfwPollEvents();
     }
+
+    mjbr_destroyContext(con);
 
     glfwTerminate();
 
