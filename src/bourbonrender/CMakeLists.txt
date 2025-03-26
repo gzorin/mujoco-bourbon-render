@@ -20,6 +20,8 @@ target_link_libraries(mujocobourbonrender
     PRIVATE
         Bourbon::BourbonCore
         Bourbon::BourbonTG
+        Bourbon::BourbonSG
+        Bourbon::BourbonRenderer
     PUBLIC
         mujoco::mujoco
         Bourbon::BourbonMetalCPP

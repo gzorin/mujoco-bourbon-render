@@ -1,5 +1,7 @@
 #include <mujoco/mjbourbonrender.h>
 
+#include <BourbonRenderer/Passes/ClearFramebufferPass.h>
+
 #include <BourbonTG/EncodeTasks.h>
 #include <BourbonTG/RenderTaskBuilder.h>
 #include <BourbonTG/TaskBatches.h>
@@ -7,11 +9,7 @@
 #include <BourbonTG/TaskGraphBuilder.h>
 
 #include <BourbonCore/CommandBuffer.h>
-#include <BourbonCore/CommandQueue.h>
 #include <BourbonCore/DeviceImage.h>
-#include <BourbonCore/Framebuffer.h>
-#include <BourbonCore/RenderCommandEncoder.h>
-#include <BourbonCore/RenderPass.h>
 #include <BourbonCore/Resources.h>
 
 #include <memory>
@@ -25,6 +23,12 @@ mjbrContext* mjbr_createContext(
 
     context->core_context = std::make_unique<bourbon::CoreContext>(
         device, command_queue);
+
+    context->sg_context = std::make_unique<bourbon::SGContext>(
+        *context->core_context);
+
+    context->renderer_context = std::make_unique<bourbon::RendererContext>(
+        *context->core_context, *context->sg_context);
 
     return context.release();
 }
@@ -41,42 +45,25 @@ void mjbr_render(
     mjrRect viewport,
     mjvScene* scn,
     const mjbrContext* con) {
+    auto frame_graph = bourbon::TaskGraph::Create(*con->core_context);
+    auto frame_graph_builder = std::make_unique<bourbon::TaskGraphBuilder>(*frame_graph, *con->core_context);
+
     auto texture_resource = bourbon::NewImageResource(
         bourbon::DeviceImage<2> { texture });
+
+    auto clear_framebuffer_pass = bourbon::ClearFramebufferPass::Create(
+        { viewport.width, viewport.height },
+        texture->pixelFormat(),
+        { 0.0, 1.0, 0.0, 1.0 },
+        *con->renderer_context);
+
+    clear_framebuffer_pass->render(
+        texture_resource.get(),
+        *frame_graph_builder);
 
     auto command_buffer = bourbon::CommandBuffer::Create(
         *con->core_context->getCommandQueue(),
         *con->core_context);
-
-    auto metal_viewport = MTL::Viewport {
-        .originX = (double)viewport.left,
-        .originY = (double)viewport.bottom,
-        .width = (double)viewport.width,
-        .height = (double)viewport.height,
-        .znear = 0.0,
-        .zfar = 1.0
-    };
-
-    auto render_pass = bourbon::RenderPass::Get(
-        bourbon::RenderPassColorAttachments::Get({
-            bourbon::RenderPassAttachment::Get(
-                texture->pixelFormat(), MTL::LoadActionClear, MTL::StoreActionStore,
-            *con->core_context)
-        }, *con->core_context),
-        *con->core_context);
-
-    auto frame_graph = bourbon::TaskGraph::Create(*con->core_context);
-    auto frame_graph_builder = std::make_unique<bourbon::TaskGraphBuilder>(*frame_graph, *con->core_context);
-
-    frame_graph_builder->addTask(
-        render_pass,
-        [&](bourbon::RenderTaskBuilder &builder) -> bourbon::RenderTaskEncoderFunction {
-            builder.attachColorResource(0, texture_resource.get(), { 0.0, 1.0, 0.0, 1.0 });
-
-            return [&](bourbon::RenderCommandEncoder& encoder) -> void {
-                encoder.setViewport(metal_viewport);
-            };
-        });
 
     auto frame_graph_batches = bourbon::TaskBatches::Create(*frame_graph);
     EncodeTasks(*frame_graph_batches, *command_buffer, *con->core_context);
