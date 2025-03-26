@@ -17,8 +17,10 @@ target_include_directories(mujocobourbonrender
 )
 
 target_link_libraries(mujocobourbonrender
+    PRIVATE
+        Bourbon::BourbonCore
+        Bourbon::BourbonTG
     PUBLIC
         mujoco::mujoco
-        Bourbon::BourbonCore
         Bourbon::BourbonMetalCPP
 )

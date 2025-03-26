@@ -1,11 +1,18 @@
 #include <mujoco/mjbourbonrender.h>
 
+#include <BourbonTG/EncodeTasks.h>
+#include <BourbonTG/RenderTaskBuilder.h>
+#include <BourbonTG/TaskBatches.h>
+#include <BourbonTG/TaskGraph.h>
+#include <BourbonTG/TaskGraphBuilder.h>
+
 #include <BourbonCore/CommandBuffer.h>
 #include <BourbonCore/CommandQueue.h>
 #include <BourbonCore/DeviceImage.h>
 #include <BourbonCore/Framebuffer.h>
 #include <BourbonCore/RenderCommandEncoder.h>
 #include <BourbonCore/RenderPass.h>
+#include <BourbonCore/Resources.h>
 
 #include <memory>
 
@@ -34,6 +41,9 @@ void mjbr_render(
     mjrRect viewport,
     mjvScene* scn,
     const mjbrContext* con) {
+    auto texture_resource = bourbon::NewImageResource(
+        bourbon::DeviceImage<2> { texture });
+
     auto command_buffer = bourbon::CommandBuffer::Create(
         *con->core_context->getCommandQueue(),
         *con->core_context);
@@ -55,19 +65,21 @@ void mjbr_render(
         }, *con->core_context),
         *con->core_context);
 
-    auto framebuffer = bourbon::Framebuffer::Create(
+    auto frame_graph = bourbon::TaskGraph::Create(*con->core_context);
+    auto frame_graph_builder = std::make_unique<bourbon::TaskGraphBuilder>(*frame_graph, *con->core_context);
+
+    frame_graph_builder->addTask(
         render_pass,
-        *con->core_context);
+        [&](bourbon::RenderTaskBuilder &builder) -> bourbon::RenderTaskEncoderFunction {
+            builder.attachColorResource(0, texture_resource.get(), { 0.0, 1.0, 0.0, 1.0 });
 
-    framebuffer->setColorAttachment(0, bourbon::DeviceImage<2>(texture));
-    framebuffer->setColorClearValue(0, MTL::ClearColor::Make(0.0, 1.0, 0.0, 1.0));
+            return [&](bourbon::RenderCommandEncoder& encoder) -> void {
+                encoder.setViewport(metal_viewport);
+            };
+        });
 
-    auto render_command_encoder = bourbon::RenderCommandEncoder::Create(
-        *command_buffer, *framebuffer);
-
-    render_command_encoder->setViewport(metal_viewport);
-
-    render_command_encoder->end();
+    auto frame_graph_batches = bourbon::TaskBatches::Create(*frame_graph);
+    EncodeTasks(*frame_graph_batches, *command_buffer, *con->core_context);
 
     command_buffer->submit();
 }
