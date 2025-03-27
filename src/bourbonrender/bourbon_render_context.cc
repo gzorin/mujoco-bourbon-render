@@ -2,7 +2,17 @@
 #include <mujoco/mujoco.h>
 
 #include <BourbonRenderer/Passes/ClearFramebufferPass.h>
+#include <BourbonRenderer/Passes/DepthAndBXDFPass.h>
+#include <BourbonRenderer/Passes/ForwardIntegrationPass.h>
+#include <BourbonRenderer/Passes/ForwardVizPass.h>
+#include <BourbonRenderer/World.h>
 
+#include <BourbonSG/IdentityTransformer.h>
+#include <BourbonSG/MatrixTransformer.h>
+#include <BourbonSG/Material.h>
+#include <BourbonSG/Material.h>
+#include <BourbonSG/Model.h>
+#include <BourbonSG/Pattern.h>
 #include <BourbonSG/Shapes/Polygons.h>
 
 #include <BourbonTG/EncodeTasks.h>
@@ -14,6 +24,8 @@
 #include <BourbonCore/CommandBuffer.h>
 #include <BourbonCore/DeviceImage.h>
 #include <BourbonCore/Resources.h>
+
+#include <BourbonMath/Matrices.cpp>
 
 #include <Eigen/Geometry>
 
@@ -200,6 +212,22 @@ void mjbr_initContext(const mjModel* m, mjbrContext* con, int fontscale) {
     auto init_graph = bourbon::TaskGraph::Create(*con->core_context);
     auto init_graph_builder = std::make_unique<bourbon::TaskGraphBuilder>(*init_graph, *con->core_context);
 
+    auto bxdf = con->renderer_context->findBXDF(bourbon::Token::Get("glTFPbrBXDF"));
+    auto pattern = con->renderer_context->findPattern(bourbon::Token::Get("glTFPbrPattern"));
+
+    Eigen::Array4f default_color = { 1, 1, 1, 1 };
+
+    con->default_material =
+        bourbon::Material::Create(
+            bxdf,
+            bourbon::Pattern::Create(
+                *pattern,
+                { { bourbon::Token::Get("baseColopr"), &default_color } },
+                { },
+                bourbon::SemiTransparencyKind::Opaque,
+                *con->context_heap, *init_graph_builder, *con->sg_context),
+            *con->context_heap, *init_graph_builder, *con->sg_context);
+
     makePlanes(m, con,
                *con->context_heap, *init_graph_builder);
 
@@ -219,26 +247,246 @@ void mjbr_destroyContext(mjbrContext* con) {
     delete con;
 }
 
+std::unique_ptr<bourbon::Model>
+makeModel(const mjvScene* scn, const mjbrContext* con,
+          bourbon::TaskHeap& heap, bourbon::TaskGraphBuilder& graph_builder) {
+    int ngeom = scn->ngeom;
+
+    auto model = bourbon::Model::Create(*con->sg_context);
+
+    for (int i = 0; i < ngeom; ++i) {
+        auto geom = &scn->geoms[i];
+
+        bourbon::RefPtr<bourbon::Shape> shape;
+
+        switch (geom->type) {
+            case mjGEOM_PLANE: {
+                //std::cerr << i << ": " << geom->dataid << std::endl;
+
+                if (geom->dataid > 0) {
+                    shape = con->plane_shapes[geom->dataid + 1];
+                }
+                else {
+                    shape = con->plane_shapes[0];
+                }
+            } break;
+            default:
+                break;
+        }
+
+        if (shape) {
+            auto node = model->createNode();
+            model->addRootNode(*node);
+
+            Eigen::Affine3f transform = Eigen::Affine3f::Identity();
+
+            if (geom->type != mjGEOM_FLEX && geom->type != mjGEOM_SKIN) {
+                //transform *= Eigen::Translation3f {
+                //    geom->pos[0], geom->pos[1], geom->pos[2]
+                //};
+
+                //Eigen::Map<const Eigen::Matrix4f> mat {
+                //    &geom->mat[0]
+                //};
+
+                //transform *= mat;
+            }
+
+            auto transformer = bourbon::MatrixTransformer::Create(transform);
+            node->setTransformer(transformer);
+
+            auto instance = node->addShape(
+                shape,
+                heap, graph_builder, *con->sg_context);
+
+            instance->setMaterial(
+                con->default_material,
+                heap, graph_builder, *con->sg_context);
+        }
+    }
+
+    return model;
+}
+
+inline
+Eigen::Matrix4f
+LookAt(Eigen::Vector3f pos, Eigen::Vector3f forward, Eigen::Vector3f up) {
+    Eigen::Vector3f f = forward.normalized();
+    Eigen::Vector3f s = (f.cross(up)).normalized();
+    Eigen::Vector3f u = (s.cross(f)).normalized();
+
+    Eigen::Matrix4f result = Eigen::Matrix4f::Identity();
+
+    result(0, 0) = s[0];
+    result(0, 1) = s[1];
+    result(0, 2) = s[2];
+
+    result(1, 0) = u[0];
+    result(1, 1) = u[1];
+    result(1, 2) = u[2];
+
+    result(2, 0) = -f[0];
+    result(2, 1) = -f[1];
+    result(2, 2) = -f[2];
+
+    result(0, 3) = -s.dot(pos);
+    result(1, 3) = -u.dot(pos);
+    result(2, 3) =  f.dot(pos);
+
+    return result;
+}
+
+constexpr float
+radians(float d) {
+    return d * M_PI / 180.0f;
+}
+
+bourbon::DevicePtr<bourbon::Camera, bourbon::DeviceStorage::Managed>
+makeCamera(mjrRect viewport, const mjvGLCamera* cam,
+           const mjbrContext* con) {
+    float halfwidth = cam->frustum_width ? cam->frustum_width
+        : 0.5f * (float)viewport.width / (float)viewport.height *
+                    (cam->frustum_top - cam->frustum_bottom);
+
+    Eigen::Matrix4f world_to_eye, eye_to_clip, ndc_to_window;
+
+    world_to_eye *= LookAt(
+        { cam->pos[0], cam->pos[1], cam->pos[2] },
+        { cam->forward[0], cam->forward[1], cam->forward[2] },
+        { cam->up[0], cam->up[1], cam->up[2] });
+
+    if (cam->orthographic) {
+        eye_to_clip = bourbon::Ortho(
+            cam->frustum_center - halfwidth,
+            cam->frustum_center + halfwidth,
+            cam->frustum_bottom,
+            cam->frustum_top,
+            cam->frustum_near,
+            cam->frustum_far).matrix();
+    }
+    else {
+        eye_to_clip = bourbon::Frustum(
+            cam->frustum_center - halfwidth,
+            cam->frustum_center + halfwidth,
+            cam->frustum_bottom,
+            cam->frustum_top,
+            cam->frustum_near,
+            cam->frustum_far).matrix();
+    }
+
+    ndc_to_window = bourbon::NDCToWindow(
+        Eigen::Array<unsigned, 2, 1> { viewport.width, viewport.height });
+
+    auto camera = bourbon::New<bourbon::Camera, bourbon::DeviceStorage::Managed>(*con->core_context);
+
+    *camera = {
+        .world_to_eye = {
+            world_to_eye, world_to_eye.inverse()
+        },
+        .eye_to_clip = {
+            eye_to_clip, eye_to_clip.inverse()
+        },
+        .ndc_to_window = {
+            ndc_to_window, ndc_to_window.inverse()
+        },
+        .extent = {
+            viewport.width, viewport.height
+        }
+    };
+    camera.setModified();
+
+    return camera;
+}
+
 void mjbr_render(
     MTL::Texture* texture,
     mjrRect viewport,
     mjvScene* scn,
     const mjbrContext* con) {
+    auto frame_heap = std::make_unique<bourbon::TaskHeap>(*con->core_context);
     auto frame_graph = bourbon::TaskGraph::Create(*con->core_context);
     auto frame_graph_builder = std::make_unique<bourbon::TaskGraphBuilder>(*frame_graph, *con->core_context);
 
-    auto texture_resource = bourbon::NewImageResource(
+    // Build model:
+    auto model = makeModel(
+        scn, con,
+        *frame_heap, *frame_graph_builder);
+
+    // Build camera:
+    auto cam = mjv_averageCamera(&scn->camera[0], &scn->camera[1]);
+    auto camera_buffer = makeCamera(viewport, &cam, con);
+    auto camera = bourbon::NewResource<bourbon::Camera, bourbon::DeviceStorage::Private>(camera_buffer);
+
+    // Build world:
+    auto world = bourbon::World::Create(*con->renderer_context);
+    world->update(*model, *frame_heap, *frame_graph_builder);
+
+    // Render:
+    auto extent = bourbon::DeviceImage<2>::Extent {
+        viewport.width, viewport.height
+    };
+
+    auto color_buffer = bourbon::NewImageResource(
         bourbon::DeviceImage<2> { texture });
 
+    auto depth_and_bxdf_buffer = bourbon::NewImageResource<2>(
+        MTL::PixelFormatDepth32Float_Stencil8, extent,
+        MTL::TextureUsageShaderRead | MTL::TextureUsageRenderTarget | MTL::TextureUsagePixelFormatView,
+        *frame_heap);
+
     auto clear_framebuffer_pass = bourbon::ClearFramebufferPass::Create(
-        { viewport.width, viewport.height },
+        extent,
         texture->pixelFormat(),
         { 0.0, 1.0, 0.0, 1.0 },
         *con->renderer_context);
 
+    auto depth_pass = bourbon::DepthAndBXDFPass::Create(
+        extent, 1,
+        *frame_heap, *con->renderer_context);
+
+    auto forward_integration_pass = bourbon::ForwardIntegrationPass::Create(
+        extent, 1,
+        texture->pixelFormat(), MTL::PixelFormatDepth32Float_Stencil8,
+        *con->renderer_context);
+
+    auto forward_viz_pass = bourbon::ForwardVizPass::Create(
+        extent, texture->pixelFormat(),
+        *con->renderer_context);
+
+    auto forward_viz_pass_params = bourbon::ForwardVizPass::Params {
+        .surface = bourbon::Token::Get("mask"),
+    };
+
+    //
     clear_framebuffer_pass->render(
-        texture_resource.get(),
+        color_buffer.get(),
         *frame_graph_builder);
+
+    depth_pass->render(
+        camera.get(), world.get(), nullptr,
+        depth_and_bxdf_buffer.get(),
+        *frame_graph_builder);
+
+#if 0
+    forward_integration_pass->render(
+        camera.get(), world.get(),
+        nullptr,
+        nullptr, nullptr,
+        depth_and_bxdf_buffer.get(),
+        color_buffer.get(),
+        nullptr,
+        *frame_graph_builder);
+#endif
+
+    forward_viz_pass->render(
+        camera.get(), forward_viz_pass_params,
+        world.get(),
+        nullptr, nullptr,
+        depth_and_bxdf_buffer.get(),
+        color_buffer.get(),
+        *frame_graph_builder);
+
+    frame_heap->allocate();
 
     auto command_buffer = bourbon::CommandBuffer::Create(
         *con->core_context->getCommandQueue(),

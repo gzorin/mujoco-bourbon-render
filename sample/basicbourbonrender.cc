@@ -138,6 +138,11 @@ int main(int argc, const char** argv) {
 
     glfwInitMetalLayer(window, (void *)metal_layer.get());
 
+    // initialize visualization data structures
+    mjv_defaultCamera(&cam);
+    mjv_defaultOption(&opt);
+    mjv_defaultScene(&scn);
+
     // create scene and context
     mjv_makeScene(m, &scn, 2000);
     con = mjbr_createContext(metal_device.get(), command_queue.get());
@@ -168,7 +173,7 @@ int main(int argc, const char** argv) {
 
         // update scene and render
         mjv_updateScene(m, d, &opt, NULL, &cam, mjCAT_ALL, &scn);
-        mjbr_render(drawable->texture(), viewport, nullptr, con);
+        mjbr_render(drawable->texture(), viewport, &scn, con);
 
         // swap Metal buffers
         drawable->present();

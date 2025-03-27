@@ -2,6 +2,8 @@
 
 #include <BourbonRenderer/RendererContext.h>
 
+#include <BourbonSG/Camera.h>
+#include <BourbonSG/Material.h>
 #include <BourbonSG/SGContext.h>
 #include <BourbonSG/Shape.h>
 
@@ -22,6 +24,8 @@ struct mjbrContext {
     std::unique_ptr<bourbon::RendererContext>    renderer_context;
 
     std::unique_ptr<bourbon::TaskHeap>           context_heap;
+
+    bourbon::RefPtr<bourbon::Material>           default_material;
 
     std::vector<bourbon::RefPtr<bourbon::Shape>> plane_shapes;
 };
