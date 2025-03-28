@@ -30,4 +30,5 @@ struct mjbrContext {
     bourbon::RefPtr<bourbon::Shape>              unit_plane;
 
     std::vector<bourbon::RefPtr<bourbon::Shape>> plane_shapes;
+    std::vector<bourbon::RefPtr<bourbon::Shape>> mesh_shapes;
 };

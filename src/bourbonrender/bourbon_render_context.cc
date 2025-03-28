@@ -86,6 +86,53 @@ makePlane(unsigned quad_count, const std::vector<Eigen::Vector3f>& positions,
         heap, graph_builder, sg_context);
 }
 
+bourbon::RefPtr<bourbon::Polygons>
+makeMesh(const mjModel* m, int meshid,
+         bourbon::TaskHeap& heap, bourbon::TaskGraphBuilder& graph_builder, bourbon::SGContext& sg_context) {
+    unsigned triangle_count = m->mesh_facenum[meshid];
+
+    std::vector<Eigen::Vector3f> positions;
+    positions.reserve(triangle_count * 3);
+
+    int vertadr, numvert, normaladr, numface, texcoordadr;
+    float normal[3], *v1, *v2, *v3, *n1, *n2, *n3, *t1, *t2, *t3;
+
+    // get vertex and texcoord address for this mesh
+    vertadr = m->mesh_vertadr[meshid];
+    normaladr = m->mesh_normaladr[meshid];
+    texcoordadr = m->mesh_texcoordadr[meshid];
+
+    for (int face = m->mesh_faceadr[meshid];
+        face < m->mesh_faceadr[meshid] + m->mesh_facenum[meshid];
+        face++) {
+        // compute vertex addresses
+        v1 = m->mesh_vert + 3*(m->mesh_face[3*face]   + vertadr);
+        v2 = m->mesh_vert + 3*(m->mesh_face[3*face+1] + vertadr);
+        v3 = m->mesh_vert + 3*(m->mesh_face[3*face+2] + vertadr);
+
+        positions.push_back({
+            v1[0], v1[1], v1[2]
+        });
+
+        positions.push_back({
+            v2[0], v2[1], v2[2]
+        });
+
+        positions.push_back({
+            v3[0], v3[1], v3[2]
+        });
+    }
+
+    bourbon::Polygons::Triangles polygons_params;
+
+    polygons_params.positions = positions.data();
+    polygons_params.count     = triangle_count;
+
+    return bourbon::Polygons::Create(
+        polygons_params,
+        heap, graph_builder, sg_context);
+}
+
 void makePlanes(const mjModel* m, mjbrContext* con,
                 bourbon::TaskHeap& heap, bourbon::TaskGraphBuilder& graph_builder) {
     mjtNum zfar = m->vis.map.zfar * m->stat.extent;
@@ -221,6 +268,17 @@ void makePlanes(const mjModel* m, mjbrContext* con,
     }
 }
 
+void makeMeshes(const mjModel* m, mjbrContext* con,
+                bourbon::TaskHeap& heap, bourbon::TaskGraphBuilder& graph_builder) {
+    con->mesh_shapes.reserve(m->nmesh);
+
+    for (int i=0; i < m->nmesh; i++) {
+        con->mesh_shapes.push_back(
+            makeMesh(m, i,
+                     heap, graph_builder, *con->sg_context));
+    }
+}
+
 void mjbr_initContext(const mjModel* m, mjbrContext* con, int fontscale) {
     auto init_graph = bourbon::TaskGraph::Create(*con->core_context);
     auto init_graph_builder = std::make_unique<bourbon::TaskGraphBuilder>(*init_graph, *con->core_context);
@@ -241,7 +299,13 @@ void mjbr_initContext(const mjModel* m, mjbrContext* con, int fontscale) {
                 *con->context_heap, *init_graph_builder, *con->sg_context),
             *con->context_heap, *init_graph_builder, *con->sg_context);
 
+    for (int i = 0, ngeom = m->ngeom; i < ngeom; ++i) {
+        std::cerr << i << ": " << m->geom_type[i] << std::endl;
+    }
+
     makePlanes(m, con,
+               *con->context_heap, *init_graph_builder);
+    makeMeshes(m, con,
                *con->context_heap, *init_graph_builder);
 
     con->context_heap->allocate();
@@ -282,7 +346,8 @@ makeModel(const mjvScene* scn, const mjbrContext* con,
         else {
             light_source = bourbon::SpotLight::Create({
                 .color = { light->diffuse[0], light->diffuse[1], light->diffuse[2] },
-                .to = { -light->dir[0], -light->dir[1], -light->dir[2], 1 },
+                .from { light->pos[0], light->pos[1], light->pos[2], 1 },
+                .to = { light->pos[0] - light->dir[0], light->pos[1] - light->dir[1], light->pos[2] - light->dir[2], 1 },
                 .coneangle = light->cutoff
             },
             heap, graph_builder, *con->sg_context);
@@ -316,6 +381,24 @@ makeModel(const mjvScene* scn, const mjbrContext* con,
                     shape = con->plane_shapes[0];
                 }
             } break;
+            case mjGEOM_MESH: {
+                shape = con->mesh_shapes[geom->dataid];
+                break;
+            } break;
+            case mjGEOM_FLEX: {
+                if (scn->flexfaceused[geom->objid]) {
+                    unsigned triangle_count = scn->flexfaceused[geom->objid];
+
+                    bourbon::Polygons::Triangles polygons_params;
+
+                    polygons_params.positions = (Eigen::Vector3f *)scn->flexface + 9*scn->flexfaceadr[geom->objid];
+                    polygons_params.count     = triangle_count;
+
+                    shape = bourbon::Polygons::Create(
+                        polygons_params,
+                        heap, graph_builder, *con->sg_context);
+                }
+            } break;
             default:
                 break;
         }
@@ -332,9 +415,9 @@ makeModel(const mjvScene* scn, const mjbrContext* con,
                 };
 
                 transform *= Eigen::Matrix4f {
-                    { geom->mat[0], geom->mat[3], geom->mat[6], 0.0f },
-                    { geom->mat[1], geom->mat[4], geom->mat[7], 0.0f },
-                    { geom->mat[2], geom->mat[5], geom->mat[8], 0.0f },
+                    { geom->mat[0], geom->mat[1], geom->mat[2], 0.0f },
+                    { geom->mat[3], geom->mat[4], geom->mat[5], 0.0f },
+                    { geom->mat[6], geom->mat[7], geom->mat[8], 0.0f },
                     { 0.0f, 0.0f, 0.0f, 1.0 }
                 };
             }
