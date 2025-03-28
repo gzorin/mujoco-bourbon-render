@@ -5,6 +5,7 @@
 #include <BourbonRenderer/Passes/DepthAndBXDFPass.h>
 #include <BourbonRenderer/Passes/ForwardIntegrationPass.h>
 #include <BourbonRenderer/Passes/ForwardVizPass.h>
+#include <BourbonRenderer/Passes/ShadowPass.h>
 #include <BourbonRenderer/World.h>
 
 #include <BourbonSG/IdentityTransformer.h>
@@ -15,6 +16,7 @@
 #include <BourbonSG/Material.h>
 #include <BourbonSG/Model.h>
 #include <BourbonSG/Pattern.h>
+#include <BourbonSG/ShadowSources/DirectionalShadow.h>
 #include <BourbonSG/Shapes/Polygons.h>
 
 #include <BourbonTG/EncodeTasks.h>
@@ -280,6 +282,10 @@ void makeMeshes(const mjModel* m, mjbrContext* con,
 }
 
 void mjbr_initContext(const mjModel* m, mjbrContext* con, int fontscale) {
+    con->shadow_clip  = m->stat.extent * m->vis.map.shadowclip;
+    con->shadow_scale = m->vis.map.shadowscale;
+    con->shadow_size  = 2048 /*m->vis.quality.shadowsize*/;
+
     auto init_graph = bourbon::TaskGraph::Create(*con->core_context);
     auto init_graph_builder = std::make_unique<bourbon::TaskGraphBuilder>(*init_graph, *con->core_context);
 
@@ -324,8 +330,74 @@ void mjbr_destroyContext(mjbrContext* con) {
     delete con;
 }
 
+inline
+Eigen::Matrix4f
+LookAt(Eigen::Vector3f pos, Eigen::Vector3f forward, Eigen::Vector3f up) {
+    Eigen::Vector3f f = forward.normalized();
+    Eigen::Vector3f s = (f.cross(up)).normalized();
+    Eigen::Vector3f u = (s.cross(f)).normalized();
+
+    Eigen::Matrix4f result = Eigen::Matrix4f::Identity();
+
+    result(0, 0) = s[0];
+    result(0, 1) = s[1];
+    result(0, 2) = s[2];
+
+    result(1, 0) = u[0];
+    result(1, 1) = u[1];
+    result(1, 2) = u[2];
+
+    result(2, 0) = -f[0];
+    result(2, 1) = -f[1];
+    result(2, 2) = -f[2];
+
+    result(0, 3) = -s.dot(pos);
+    result(1, 3) = -u.dot(pos);
+    result(2, 3) =  f.dot(pos);
+
+    return result;
+}
+
+#if 0
+void mjr_orthoVec(float* res, const float* v) {
+    float other[3] = {-1, 0, 0};
+
+    // try cross with negative X-axis
+    mjr_crossVec(res, v, other);
+
+    // success
+    if (res[0]*res[0]+res[1]*res[1]+res[2]*res[2] > 0.01) {
+      mjr_normalizeVec(res);
+      return;
+    }
+
+    // otherwise use positive Y-axis
+    other[0] = 0;
+    other[1] = 1;
+    mjr_crossVec(res, v, other);
+    mjr_normalizeVec(res);
+  }
+#endif
+
+inline
+Eigen::Vector3f OrthoVec(Eigen::Vector3f v) {
+    Eigen::Vector3f other = { -1.0, 0.0, 0.0 };
+
+    Eigen::Vector3f result = v.cross(other);
+
+    if (result[0]*result[0]+result[1]*result[1]+result[2]*result[2] > 0.01) {
+        return result.normalized();
+    }
+
+    other[0] = 0.0;
+    other[1] = 1.0;
+
+    result = v.cross(other);
+    return result.normalized();
+}
+
 std::unique_ptr<bourbon::Model>
-makeModel(const mjvScene* scn, const mjbrContext* con,
+makeModel(const mjvGLCamera* cam, const mjvScene* scn, const mjbrContext* con,
           bourbon::TaskHeap& heap, bourbon::TaskGraphBuilder& graph_builder) {
     auto model = bourbon::Model::Create(*con->sg_context);
 
@@ -334,35 +406,72 @@ makeModel(const mjvScene* scn, const mjbrContext* con,
     for (int i = 0; i < nlight; ++i) {
         auto light = &scn->lights[i];
 
+        Eigen::Vector3f forward = {
+            light->dir[0], light->dir[1], light->dir[2]
+        };
+
+        Eigen::Vector3f up = OrthoVec(forward);
+
+        Eigen::Matrix4f transform = LookAt(
+            { light->pos[0], light->pos[1], light->pos[2] },
+            forward,
+            up).inverse();
+
         bourbon::RefPtr<bourbon::LightSource> light_source;
+        bourbon::RefPtr<bourbon::ShadowSource> shadow_source;
 
         if (light->directional) {
             light_source = bourbon::DistantLight::Create({
                 .color = { light->diffuse[0], light->diffuse[1], light->diffuse[2] },
-                .to = { -light->dir[0], -light->dir[1], -light->dir[2], 1 }
             },
             heap, graph_builder, *con->sg_context);
+
+            if (light->castshadow) {
+                shadow_source = bourbon::DirectionalShadow::Create(
+                    bourbon::DirectionalShadow::DistantParams {
+                        .size = (unsigned)con->shadow_size,
+                        .width = con->shadow_clip * 2.0f, .height = con->shadow_clip * 2.0f,
+                        .near = cam->frustum_near, .far = cam->frustum_far,
+                        .bias = { 0.0, 0.1 }
+                    },
+                heap, graph_builder, *con->sg_context);
+            }
         }
         else {
             light_source = bourbon::SpotLight::Create({
                 .color = { light->diffuse[0], light->diffuse[1], light->diffuse[2] },
-                .from { light->pos[0], light->pos[1], light->pos[2], 1 },
-                .to = { light->pos[0] - light->dir[0], light->pos[1] - light->dir[1], light->pos[2] - light->dir[2], 1 },
-                .coneangle = light->cutoff
+                .coneangle = light->cutoff * con->shadow_scale
             },
             heap, graph_builder, *con->sg_context);
+
+            if (light->castshadow) {
+                shadow_source = bourbon::DirectionalShadow::Create(
+                    bourbon::DirectionalShadow::SpotParams {
+                        .size = (unsigned)con->shadow_size,
+                        .coneangle = light->cutoff,
+                        .near = cam->frustum_near, .far = cam->frustum_far,
+                        .bias = { 0.0, 0.1 }
+                    },
+                heap, graph_builder, *con->sg_context);
+            }
         }
 
         if (light_source) {
             auto node = model->createNode();
             model->addRootNode(*node);
 
-            auto transformer = bourbon::IdentityTransformer::Get();
+            auto transformer = bourbon::MatrixTransformer::Create(Eigen::Affine3f { transform });
             node->setTransformer(transformer);
 
             auto instance = node->addLightSource(
                 light_source,
                 heap, graph_builder, *con->sg_context);
+
+            if (shadow_source) {
+                auto instance = node->addShadowSource(
+                    shadow_source,
+                    heap, graph_builder, *con->sg_context);
+            }
         }
     }
 
@@ -443,34 +552,6 @@ makeModel(const mjvScene* scn, const mjbrContext* con,
     return model;
 }
 
-inline
-Eigen::Matrix4f
-LookAt(Eigen::Vector3f pos, Eigen::Vector3f forward, Eigen::Vector3f up) {
-    Eigen::Vector3f f = forward.normalized();
-    Eigen::Vector3f s = (f.cross(up)).normalized();
-    Eigen::Vector3f u = (s.cross(f)).normalized();
-
-    Eigen::Matrix4f result = Eigen::Matrix4f::Identity();
-
-    result(0, 0) = s[0];
-    result(0, 1) = s[1];
-    result(0, 2) = s[2];
-
-    result(1, 0) = u[0];
-    result(1, 1) = u[1];
-    result(1, 2) = u[2];
-
-    result(2, 0) = -f[0];
-    result(2, 1) = -f[1];
-    result(2, 2) = -f[2];
-
-    result(0, 3) = -s.dot(pos);
-    result(1, 3) = -u.dot(pos);
-    result(2, 3) =  f.dot(pos);
-
-    return result;
-}
-
 constexpr float
 radians(float d) {
     return d * M_PI / 180.0f;
@@ -542,13 +623,14 @@ void mjbr_render(
     auto frame_graph = bourbon::TaskGraph::Create(*con->core_context);
     auto frame_graph_builder = std::make_unique<bourbon::TaskGraphBuilder>(*frame_graph, *con->core_context);
 
+    auto cam = mjv_averageCamera(&scn->camera[0], &scn->camera[1]);
+
     // Build model:
     auto model = makeModel(
-        scn, con,
+        &cam, scn, con,
         *frame_heap, *frame_graph_builder);
 
     // Build camera:
-    auto cam = mjv_averageCamera(&scn->camera[0], &scn->camera[1]);
     auto camera_buffer = makeCamera(viewport, &cam, con);
     auto camera = bourbon::NewResource<bourbon::Camera, bourbon::DeviceStorage::Private>(camera_buffer);
 
@@ -579,6 +661,9 @@ void mjbr_render(
         extent, 1,
         *frame_heap, *con->renderer_context);
 
+    auto shadow_pass = bourbon::ShadowPass::Create(
+        *frame_heap, *con->renderer_context);
+
     auto forward_integration_pass = bourbon::ForwardIntegrationPass::Create(
         extent, 1,
         texture->pixelFormat(), MTL::PixelFormatDepth32Float_Stencil8,
@@ -603,6 +688,11 @@ void mjbr_render(
         depth_and_bxdf_buffer.get(),
         *frame_graph_builder);
 
+    shadow_pass->render(
+        camera.get(), world.get(),
+        depth_and_bxdf_buffer.get(),
+        *frame_heap, *frame_graph_builder);
+
 #if 1
     forward_integration_pass->render(
         camera.get(), world.get(),
@@ -610,7 +700,7 @@ void mjbr_render(
         nullptr, nullptr,
         depth_and_bxdf_buffer.get(),
         color_buffer.get(),
-        nullptr,
+        shadow_pass->resource(),
         *frame_graph_builder);
 #endif
 

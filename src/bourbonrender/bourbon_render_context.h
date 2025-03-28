@@ -31,4 +31,8 @@ struct mjbrContext {
 
     std::vector<bourbon::RefPtr<bourbon::Shape>> plane_shapes;
     std::vector<bourbon::RefPtr<bourbon::Shape>> mesh_shapes;
+
+    float shadow_clip;
+    float shadow_scale;
+    int   shadow_size;
 };
