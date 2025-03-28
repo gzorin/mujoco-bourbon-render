@@ -14,6 +14,8 @@
 
 #include <QuartzCore/CAMetalLayer.hpp>
 
+#include <iostream>
+
 extern "C"
 void glfwInitMetalLayer(GLFWwindow* window, void* metal_layer);
 
@@ -164,12 +166,12 @@ int main(int argc, const char** argv) {
             mj_step(m, d);
         }
 
-        // get framebuffer viewport
-        mjrRect viewport = {0, 0, 0, 0};
-        glfwGetFramebufferSize(window, &viewport.width, &viewport.height);
-
         MTL::shared_ptr<CA::MetalDrawable> drawable(
             metal_layer->nextDrawable());
+
+        // get framebuffer viewport
+        auto layer_size = metal_layer->drawableSize();
+        mjrRect viewport = {0, 0, (int)layer_size.width, (int)layer_size.height};
 
         // update scene and render
         mjv_updateScene(m, d, &opt, NULL, &cam, mjCAT_ALL, &scn);

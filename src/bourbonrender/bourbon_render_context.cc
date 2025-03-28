@@ -8,6 +8,8 @@
 #include <BourbonRenderer/World.h>
 
 #include <BourbonSG/IdentityTransformer.h>
+#include <BourbonSG/LightSources/DistantLight.h>
+#include <BourbonSG/LightSources/SpotLight.h>
 #include <BourbonSG/MatrixTransformer.h>
 #include <BourbonSG/Material.h>
 #include <BourbonSG/Material.h>
@@ -101,8 +103,19 @@ void makePlanes(const mjModel* m, mjbrContext* con,
         ++plane_count;
     }
 
-    std::cerr << plane_count << " planes" << std::endl;
     con->plane_shapes.reserve(plane_count);
+
+    // Unit plane
+    std::vector<Eigen::Vector3f> unit_plane_positions = {
+        { -0.5, -0.5, 0.0 },
+        {  0.5, -0.5, 0.0 },
+        {  0.5,  0.5, 0.0 },
+        { -0.5,  0.5, 0.0 },
+    };
+
+    con->unit_plane = makePlane(
+        1, unit_plane_positions,
+        heap, graph_builder, *con->sg_context);
 
     // Default plane
     unsigned quad_count = m->vis.quality.numquads * m->vis.quality.numquads;
@@ -222,7 +235,7 @@ void mjbr_initContext(const mjModel* m, mjbrContext* con, int fontscale) {
             bxdf,
             bourbon::Pattern::Create(
                 *pattern,
-                { { bourbon::Token::Get("baseColopr"), &default_color } },
+                { { bourbon::Token::Get("baseColor"), &default_color } },
                 { },
                 bourbon::SemiTransparencyKind::Opaque,
                 *con->context_heap, *init_graph_builder, *con->sg_context),
@@ -250,19 +263,52 @@ void mjbr_destroyContext(mjbrContext* con) {
 std::unique_ptr<bourbon::Model>
 makeModel(const mjvScene* scn, const mjbrContext* con,
           bourbon::TaskHeap& heap, bourbon::TaskGraphBuilder& graph_builder) {
-    int ngeom = scn->ngeom;
-
     auto model = bourbon::Model::Create(*con->sg_context);
+
+    int nlight = scn->nlight;
+
+    for (int i = 0; i < nlight; ++i) {
+        auto light = &scn->lights[i];
+
+        bourbon::RefPtr<bourbon::LightSource> light_source;
+
+        if (light->directional) {
+            light_source = bourbon::DistantLight::Create({
+                .color = { light->diffuse[0], light->diffuse[1], light->diffuse[2] },
+                .to = { -light->dir[0], -light->dir[1], -light->dir[2], 1 }
+            },
+            heap, graph_builder, *con->sg_context);
+        }
+        else {
+            light_source = bourbon::SpotLight::Create({
+                .color = { light->diffuse[0], light->diffuse[1], light->diffuse[2] },
+                .to = { -light->dir[0], -light->dir[1], -light->dir[2], 1 },
+                .coneangle = light->cutoff
+            },
+            heap, graph_builder, *con->sg_context);
+        }
+
+        if (light_source) {
+            auto node = model->createNode();
+            model->addRootNode(*node);
+
+            auto transformer = bourbon::IdentityTransformer::Get();
+            node->setTransformer(transformer);
+
+            auto instance = node->addLightSource(
+                light_source,
+                heap, graph_builder, *con->sg_context);
+        }
+    }
+
+    int ngeom = scn->ngeom;
 
     for (int i = 0; i < ngeom; ++i) {
         auto geom = &scn->geoms[i];
 
         bourbon::RefPtr<bourbon::Shape> shape;
-
         switch (geom->type) {
             case mjGEOM_PLANE: {
-                //std::cerr << i << ": " << geom->dataid << std::endl;
-
                 if (geom->dataid > 0) {
                     shape = con->plane_shapes[geom->dataid + 1];
                 }
@@ -281,15 +327,16 @@ makeModel(const mjvScene* scn, const mjbrContext* con,
             Eigen::Affine3f transform = Eigen::Affine3f::Identity();
 
             if (geom->type != mjGEOM_FLEX && geom->type != mjGEOM_SKIN) {
-                //transform *= Eigen::Translation3f {
-                //    geom->pos[0], geom->pos[1], geom->pos[2]
-                //};
+                transform *= Eigen::Translation3f {
+                    geom->pos[0], geom->pos[1], geom->pos[2]
+                };
 
-                //Eigen::Map<const Eigen::Matrix4f> mat {
-                //    &geom->mat[0]
-                //};
-
-                //transform *= mat;
+                transform *= Eigen::Matrix4f {
+                    { geom->mat[0], geom->mat[3], geom->mat[6], 0.0f },
+                    { geom->mat[1], geom->mat[4], geom->mat[7], 0.0f },
+                    { geom->mat[2], geom->mat[5], geom->mat[8], 0.0f },
+                    { 0.0f, 0.0f, 0.0f, 1.0 }
+                };
             }
 
             auto transformer = bourbon::MatrixTransformer::Create(transform);
@@ -350,7 +397,7 @@ makeCamera(mjrRect viewport, const mjvGLCamera* cam,
 
     Eigen::Matrix4f world_to_eye, eye_to_clip, ndc_to_window;
 
-    world_to_eye *= LookAt(
+    world_to_eye = LookAt(
         { cam->pos[0], cam->pos[1], cam->pos[2] },
         { cam->forward[0], cam->forward[1], cam->forward[2] },
         { cam->up[0], cam->up[1], cam->up[2] });
@@ -455,6 +502,7 @@ void mjbr_render(
 
     auto forward_viz_pass_params = bourbon::ForwardVizPass::Params {
         .surface = bourbon::Token::Get("mask"),
+        .texture = bourbon::Token::Get("material"),
     };
 
     //
@@ -467,7 +515,7 @@ void mjbr_render(
         depth_and_bxdf_buffer.get(),
         *frame_graph_builder);
 
-#if 0
+#if 1
     forward_integration_pass->render(
         camera.get(), world.get(),
         nullptr,
@@ -478,6 +526,7 @@ void mjbr_render(
         *frame_graph_builder);
 #endif
 
+#if 0
     forward_viz_pass->render(
         camera.get(), forward_viz_pass_params,
         world.get(),
@@ -485,6 +534,7 @@ void mjbr_render(
         depth_and_bxdf_buffer.get(),
         color_buffer.get(),
         *frame_graph_builder);
+#endif
 
     frame_heap->allocate();
 
