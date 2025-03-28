@@ -1,4 +1,5 @@
 #include <mujoco/mjbourbonrender.h>
+#include <mujoco/mjmodel.h>
 #include <mujoco/mujoco.h>
 
 #include <BourbonRenderer/Passes/ClearFramebufferPass.h>
@@ -18,6 +19,7 @@
 #include <BourbonSG/Pattern.h>
 #include <BourbonSG/ShadowSources/DirectionalShadow.h>
 #include <BourbonSG/Shapes/Polygons.h>
+#include <BourbonSG/Shapes/Quadric.h>
 
 #include <BourbonTG/EncodeTasks.h>
 #include <BourbonTG/RenderTaskBuilder.h>
@@ -507,6 +509,25 @@ makeModel(const mjvGLCamera* cam, const mjvScene* scn, const mjbrContext* con,
                     transform *= Eigen::Scaling(size[0], size[1], 1.0f);
                     shape = con->plane_shapes[0];
                 }
+            } break;
+            case mjGEOM_SPHERE:
+            case mjGEOM_ELLIPSOID: {
+                transform *= Eigen::Scaling(size[0], size[1], size[2]);
+                shape = bourbon::Quadric::Create(
+                    bourbon::Quadric::SphereParams {},
+                    heap, graph_builder, *con->sg_context);
+            } break;
+            case mjGEOM_CAPSULE: {
+                transform *= Eigen::Scaling(size[0], size[1], size[2]);
+                shape = bourbon::Quadric::Create(
+                    bourbon::Quadric::CylinderParams {},
+                    heap, graph_builder, *con->sg_context);
+            } break;
+            case mjGEOM_CYLINDER: {
+                transform *= Eigen::Scaling(size[0], size[1], size[2]);
+                shape = bourbon::Quadric::Create(
+                    bourbon::Quadric::CylinderParams {},
+                    heap, graph_builder, *con->sg_context);
             } break;
             case mjGEOM_MESH: {
                 if (geom->dataid >= 0 && geom->dataid % 2 == 0) {
