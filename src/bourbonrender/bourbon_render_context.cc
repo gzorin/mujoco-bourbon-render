@@ -371,18 +371,38 @@ makeModel(const mjvScene* scn, const mjbrContext* con,
     for (int i = 0; i < ngeom; ++i) {
         auto geom = &scn->geoms[i];
 
+        const float* size = geom->size;
+
+        Eigen::Affine3f transform = Eigen::Affine3f::Identity();
+
+        if (geom->type != mjGEOM_FLEX && geom->type != mjGEOM_SKIN) {
+            transform *= Eigen::Translation3f {
+                geom->pos[0], geom->pos[1], geom->pos[2]
+            };
+
+            transform *= Eigen::Matrix4f {
+                { geom->mat[0], geom->mat[1], geom->mat[2], 0.0f },
+                { geom->mat[3], geom->mat[4], geom->mat[5], 0.0f },
+                { geom->mat[6], geom->mat[7], geom->mat[8], 0.0f },
+                { 0.0f, 0.0f, 0.0f, 1.0 }
+            };
+        }
+
         bourbon::RefPtr<bourbon::Shape> shape;
         switch (geom->type) {
             case mjGEOM_PLANE: {
-                if (geom->dataid > 0) {
+                if (geom->dataid >= 0) {
                     shape = con->plane_shapes[geom->dataid + 1];
                 }
                 else {
+                    transform *= Eigen::Scaling(size[0], size[1], 1.0f);
                     shape = con->plane_shapes[0];
                 }
             } break;
             case mjGEOM_MESH: {
-                shape = con->mesh_shapes[geom->dataid];
+                if (geom->dataid >= 0 && geom->dataid % 2 == 0) {
+                    shape = con->mesh_shapes[geom->dataid / 2];
+                }
                 break;
             } break;
             case mjGEOM_FLEX: {
@@ -406,21 +426,6 @@ makeModel(const mjvScene* scn, const mjbrContext* con,
         if (shape) {
             auto node = model->createNode();
             model->addRootNode(*node);
-
-            Eigen::Affine3f transform = Eigen::Affine3f::Identity();
-
-            if (geom->type != mjGEOM_FLEX && geom->type != mjGEOM_SKIN) {
-                transform *= Eigen::Translation3f {
-                    geom->pos[0], geom->pos[1], geom->pos[2]
-                };
-
-                transform *= Eigen::Matrix4f {
-                    { geom->mat[0], geom->mat[1], geom->mat[2], 0.0f },
-                    { geom->mat[3], geom->mat[4], geom->mat[5], 0.0f },
-                    { geom->mat[6], geom->mat[7], geom->mat[8], 0.0f },
-                    { 0.0f, 0.0f, 0.0f, 1.0 }
-                };
-            }
 
             auto transformer = bourbon::MatrixTransformer::Create(transform);
             node->setTransformer(transformer);
