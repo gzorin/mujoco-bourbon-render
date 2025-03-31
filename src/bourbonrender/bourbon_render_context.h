@@ -27,7 +27,11 @@ struct mjbrContext {
 
     bourbon::RefPtr<bourbon::Material>           default_material;
 
-    bourbon::RefPtr<bourbon::Shape>              unit_plane;
+    bourbon::RefPtr<bourbon::Shape>              sphere,
+                                                 sphere_top,
+                                                 sphere_bottom,
+                                                 cylinder,
+                                                 box;
 
     std::vector<bourbon::RefPtr<bourbon::Shape>> plane_shapes;
     std::vector<bourbon::RefPtr<bourbon::Shape>> mesh_shapes;

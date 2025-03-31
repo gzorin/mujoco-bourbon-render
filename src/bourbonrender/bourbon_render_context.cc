@@ -156,18 +156,6 @@ void makePlanes(const mjModel* m, mjbrContext* con,
 
     con->plane_shapes.reserve(plane_count);
 
-    // Unit plane
-    std::vector<Eigen::Vector3f> unit_plane_positions = {
-        { -0.5, -0.5, 0.0 },
-        {  0.5, -0.5, 0.0 },
-        {  0.5,  0.5, 0.0 },
-        { -0.5,  0.5, 0.0 },
-    };
-
-    con->unit_plane = makePlane(
-        1, unit_plane_positions,
-        heap, graph_builder, *con->sg_context);
-
     // Default plane
     unsigned quad_count = m->vis.quality.numquads * m->vis.quality.numquads;
 
@@ -283,6 +271,67 @@ void makeMeshes(const mjModel* m, mjbrContext* con,
     }
 }
 
+void makeBuiltin(const mjModel* m, mjbrContext* con,
+                 bourbon::TaskHeap& heap, bourbon::TaskGraphBuilder& graph_builder) {
+    // Sphere
+    con->sphere = bourbon::Quadric::Create(
+        bourbon::Quadric::SphereParams {},
+        heap, graph_builder, *con->sg_context);
+
+    con->sphere_top = bourbon::Quadric::Create(
+        bourbon::Quadric::SphereParams {
+            .axis_extent = { 0.0, 1.0 }
+        },
+        heap, graph_builder, *con->sg_context);
+
+    con->sphere_bottom = bourbon::Quadric::Create(
+        bourbon::Quadric::SphereParams {
+            .axis_extent = { -1.0, 0.0 }
+        },
+        heap, graph_builder, *con->sg_context);
+
+    // Cylinder
+    con->cylinder = bourbon::Quadric::Create(
+        bourbon::Quadric::CylinderParams {},
+        heap, graph_builder, *con->sg_context);
+
+    // Box
+    std::vector<Eigen::Vector3f> box_positions = {
+        { -1.0, -1.0, -1.0 },
+        {  1.0, -1.0, -1.0 },
+        {  1.0,  1.0, -1.0 },
+        { -1.0,  1.0, -1.0 },
+        { -1.0, -1.0,  1.0 },
+        {  1.0, -1.0,  1.0 },
+        {  1.0,  1.0,  1.0 },
+        { -1.0,  1.0,  1.0 },
+    };
+
+    std::vector<unsigned> box_indices_counts = {
+        4, 4, 4, 4, 4, 4, 4, 4
+    };
+
+    std::vector<unsigned> box_indices = {
+        1, 5, 6, 2,
+        0, 3, 7, 4,
+        0, 1, 2, 3,
+        4, 7, 6, 5,
+        3, 2, 6, 7,
+        0, 4, 5, 1
+    };
+
+    bourbon::Polygons::Convex box_polygons_params;
+
+    box_polygons_params.positions      = box_positions.data();
+    box_polygons_params.count          = 6;
+    box_polygons_params.indices_counts = box_indices_counts.data();
+    box_polygons_params.indices        = box_indices.data();
+
+    con->box = bourbon::Polygons::Create(
+        box_polygons_params,
+        heap, graph_builder, *con->sg_context);
+}
+
 void mjbr_initContext(const mjModel* m, mjbrContext* con, int fontscale) {
     con->shadow_clip  = m->stat.extent * m->vis.map.shadowclip;
     con->shadow_scale = m->vis.map.shadowscale;
@@ -315,6 +364,8 @@ void mjbr_initContext(const mjModel* m, mjbrContext* con, int fontscale) {
                *con->context_heap, *init_graph_builder);
     makeMeshes(m, con,
                *con->context_heap, *init_graph_builder);
+    makeBuiltin(m, con,
+                *con->context_heap, *init_graph_builder);
 
     con->context_heap->allocate();
 
@@ -499,9 +550,12 @@ makeModel(const mjvGLCamera* cam, const mjvScene* scn, const mjbrContext* con,
             };
         }
 
-        bourbon::RefPtr<bourbon::Shape> shape;
+        bourbon::SGNode *node = nullptr;
+
         switch (geom->type) {
             case mjGEOM_PLANE: {
+                bourbon::RefPtr<bourbon::Shape> shape;
+
                 if (geom->dataid >= 0) {
                     shape = con->plane_shapes[geom->dataid + 1];
                 }
@@ -509,29 +563,122 @@ makeModel(const mjvGLCamera* cam, const mjvScene* scn, const mjbrContext* con,
                     transform *= Eigen::Scaling(size[0], size[1], 1.0f);
                     shape = con->plane_shapes[0];
                 }
+
+                node = model->createNode();
+
+                auto instance = node->addShape(
+                    shape,
+                    heap, graph_builder, *con->sg_context);
+
+                instance->setMaterial(
+                    con->default_material,
+                    heap, graph_builder, *con->sg_context);
             } break;
             case mjGEOM_SPHERE:
             case mjGEOM_ELLIPSOID: {
                 transform *= Eigen::Scaling(size[0], size[1], size[2]);
-                shape = bourbon::Quadric::Create(
-                    bourbon::Quadric::SphereParams {},
+
+                node = model->createNode();
+
+                auto instance = node->addShape(
+                    con->sphere,
+                    heap, graph_builder, *con->sg_context);
+
+                instance->setMaterial(
+                    con->default_material,
                     heap, graph_builder, *con->sg_context);
             } break;
             case mjGEOM_CAPSULE: {
+                auto av = 0.5f * (size[0] + size[1]);
+
                 transform *= Eigen::Scaling(size[0], size[1], size[2]);
-                shape = bourbon::Quadric::Create(
-                    bourbon::Quadric::CylinderParams {},
+
+                node = model->createNode();
+
+                //
+                auto cylinder_instance = node->addShape(
+                    con->cylinder,
+                    heap, graph_builder, *con->sg_context);
+
+                cylinder_instance->setMaterial(
+                    con->default_material,
+                    heap, graph_builder, *con->sg_context);
+
+                //
+                Eigen::Affine3f top_sphere_transform = Eigen::Affine3f::Identity();
+                top_sphere_transform *= Eigen::Scaling(1.0f, 1.0f, av / size[2]);
+                top_sphere_transform *= Eigen::Translation3f(0, 0, (size[2] - av) / av + 1.0);
+
+                auto top_sphere_node = model->createNode();
+                node->addChildNode(*top_sphere_node);
+
+                top_sphere_node->setTransformer(
+                    bourbon::MatrixTransformer::Create(top_sphere_transform));
+
+                auto top_sphere_instance = top_sphere_node->addShape(
+                    con->sphere_top,
+                    heap, graph_builder, *con->sg_context);
+
+                top_sphere_instance->setMaterial(
+                    con->default_material,
+                    heap, graph_builder, *con->sg_context);
+
+                //
+                Eigen::Affine3f bottom_sphere_transform = Eigen::Affine3f::Identity();
+                bottom_sphere_transform *= Eigen::Scaling(1.0f, 1.0f, av / size[2]);
+                bottom_sphere_transform *= Eigen::Translation3f(0, 0, (av - size[2]) / av - 1.0);
+
+                auto bottom_sphere_node = model->createNode();
+                node->addChildNode(*bottom_sphere_node);
+
+                bottom_sphere_node->setTransformer(
+                    bourbon::MatrixTransformer::Create(bottom_sphere_transform));
+
+                auto bottom_sphere_instance = bottom_sphere_node->addShape(
+                    con->sphere_bottom,
+                    heap, graph_builder, *con->sg_context);
+
+                bottom_sphere_instance->setMaterial(
+                    con->default_material,
                     heap, graph_builder, *con->sg_context);
             } break;
             case mjGEOM_CYLINDER: {
                 transform *= Eigen::Scaling(size[0], size[1], size[2]);
-                shape = bourbon::Quadric::Create(
-                    bourbon::Quadric::CylinderParams {},
+
+                node = model->createNode();
+
+                auto instance = node->addShape(
+                    con->cylinder,
+                    heap, graph_builder, *con->sg_context);
+
+                instance->setMaterial(
+                    con->default_material,
+                    heap, graph_builder, *con->sg_context);
+            } break;
+            case mjGEOM_BOX: {
+                transform *= Eigen::Scaling(size[0], size[1], size[2]);
+
+                node = model->createNode();
+
+                auto instance = node->addShape(
+                    con->box,
+                    heap, graph_builder, *con->sg_context);
+
+                instance->setMaterial(
+                    con->default_material,
                     heap, graph_builder, *con->sg_context);
             } break;
             case mjGEOM_MESH: {
                 if (geom->dataid >= 0 && geom->dataid % 2 == 0) {
-                    shape = con->mesh_shapes[geom->dataid / 2];
+                    node = model->createNode();
+
+                    auto instance = node->addShape(
+                        con->mesh_shapes[geom->dataid / 2],
+                        heap, graph_builder, *con->sg_context);
+
+                    instance->setMaterial(
+                        con->default_material,
+                        heap, graph_builder, *con->sg_context);
                 }
                 break;
             } break;
@@ -544,8 +691,18 @@ makeModel(const mjvGLCamera* cam, const mjvScene* scn, const mjbrContext* con,
                     polygons_params.positions = (Eigen::Vector3f *)scn->flexface + 9*scn->flexfaceadr[geom->objid];
                     polygons_params.count     = triangle_count;
 
-                    shape = bourbon::Polygons::Create(
+                    auto shape = bourbon::Polygons::Create(
                         polygons_params,
+                        heap, graph_builder, *con->sg_context);
+
+                        node = model->createNode();
+
+                    auto instance = node->addShape(
+                        shape,
+                        heap, graph_builder, *con->sg_context);
+
+                    instance->setMaterial(
+                        con->default_material,
                         heap, graph_builder, *con->sg_context);
                 }
             } break;
@@ -553,20 +710,11 @@ makeModel(const mjvGLCamera* cam, const mjvScene* scn, const mjbrContext* con,
                 break;
         }
 
-        if (shape) {
-            auto node = model->createNode();
+        if (node) {
             model->addRootNode(*node);
 
             auto transformer = bourbon::MatrixTransformer::Create(transform);
             node->setTransformer(transformer);
-
-            auto instance = node->addShape(
-                shape,
-                heap, graph_builder, *con->sg_context);
-
-            instance->setMaterial(
-                con->default_material,
-                heap, graph_builder, *con->sg_context);
         }
     }
 
