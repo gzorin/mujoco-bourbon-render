@@ -455,9 +455,14 @@ makeModel(const mjvGLCamera* cam, const mjvScene* scn, const mjbrContext* con,
     auto model = bourbon::Model::Create(*con->sg_context);
 
     int nlight = scn->nlight;
+    Eigen::Array4f ambient = { 0.0f, 0.0f, 0.0f, 0.0f };
 
     for (int i = 0; i < nlight; ++i) {
         auto light = &scn->lights[i];
+
+        ambient[0] += light->ambient[0];
+        ambient[1] += light->ambient[1];
+        ambient[2] += light->ambient[2];
 
         Eigen::Vector3f forward = {
             light->dir[0], light->dir[1], light->dir[2]
@@ -530,11 +535,13 @@ makeModel(const mjvGLCamera* cam, const mjvScene* scn, const mjbrContext* con,
 
     int ngeom = scn->ngeom;
 
+    auto bxdf = con->renderer_context->findBXDF(bourbon::Token::Get("glTFPbrBXDF"));
+    auto pattern = con->renderer_context->findPattern(bourbon::Token::Get("glTFPbrPattern"));
+
     for (int i = 0; i < ngeom; ++i) {
         auto geom = &scn->geoms[i];
 
-        const float* size = geom->size;
-
+        //
         Eigen::Affine3f transform = Eigen::Affine3f::Identity();
 
         if (geom->type != mjGEOM_FLEX && geom->type != mjGEOM_SKIN) {
@@ -550,7 +557,28 @@ makeModel(const mjvGLCamera* cam, const mjvScene* scn, const mjbrContext* con,
             };
         }
 
+        //
+        Eigen::Array4f rgba = { geom->rgba[0], geom->rgba[1], geom->rgba[2], geom->rgba[3] };
+        float roughness = 1.0 - geom->shininess;
+        Eigen::Array4f specular = { 1.0f, 1.0f, 1.0f, geom->specular };
+        Eigen::Array4f emissive = { geom->emission + ambient[0], geom->emission + ambient[1], geom->emission + ambient[2], 0.0 };
+
+        auto material = bourbon::Material::Create(
+            bxdf,
+            bourbon::Pattern::Create(
+                *pattern,
+                { { bourbon::Token::Get("baseColor"), &rgba },
+                  { bourbon::Token::Get("roughness"), &roughness },
+                  { bourbon::Token::Get("specular"), &specular },
+                  { bourbon::Token::Get("emissive"), &emissive } },
+                { },
+                bourbon::SemiTransparencyKind::Opaque,
+                heap, graph_builder, *con->sg_context),
+            heap, graph_builder, *con->sg_context);
+
+        //
         bourbon::SGNode *node = nullptr;
+        const float* size = geom->size;
 
         switch (geom->type) {
             case mjGEOM_PLANE: {
@@ -571,7 +599,7 @@ makeModel(const mjvGLCamera* cam, const mjvScene* scn, const mjbrContext* con,
                     heap, graph_builder, *con->sg_context);
 
                 instance->setMaterial(
-                    con->default_material,
+                    material,
                     heap, graph_builder, *con->sg_context);
             } break;
             case mjGEOM_SPHERE:
@@ -585,13 +613,13 @@ makeModel(const mjvGLCamera* cam, const mjvScene* scn, const mjbrContext* con,
                     heap, graph_builder, *con->sg_context);
 
                 instance->setMaterial(
-                    con->default_material,
+                    material,
                     heap, graph_builder, *con->sg_context);
             } break;
             case mjGEOM_CAPSULE: {
-                auto av = 0.5f * (size[0] + size[1]);
-
                 transform *= Eigen::Scaling(size[0], size[1], size[2]);
+
+                auto av = 0.5f * (size[0] + size[1]);
 
                 node = model->createNode();
 
@@ -601,7 +629,7 @@ makeModel(const mjvGLCamera* cam, const mjvScene* scn, const mjbrContext* con,
                     heap, graph_builder, *con->sg_context);
 
                 cylinder_instance->setMaterial(
-                    con->default_material,
+                    material,
                     heap, graph_builder, *con->sg_context);
 
                 //
@@ -620,7 +648,7 @@ makeModel(const mjvGLCamera* cam, const mjvScene* scn, const mjbrContext* con,
                     heap, graph_builder, *con->sg_context);
 
                 top_sphere_instance->setMaterial(
-                    con->default_material,
+                    material,
                     heap, graph_builder, *con->sg_context);
 
                 //
@@ -639,7 +667,7 @@ makeModel(const mjvGLCamera* cam, const mjvScene* scn, const mjbrContext* con,
                     heap, graph_builder, *con->sg_context);
 
                 bottom_sphere_instance->setMaterial(
-                    con->default_material,
+                    material,
                     heap, graph_builder, *con->sg_context);
             } break;
             case mjGEOM_CYLINDER: {
@@ -652,7 +680,7 @@ makeModel(const mjvGLCamera* cam, const mjvScene* scn, const mjbrContext* con,
                     heap, graph_builder, *con->sg_context);
 
                 instance->setMaterial(
-                    con->default_material,
+                    material,
                     heap, graph_builder, *con->sg_context);
             } break;
             case mjGEOM_BOX: {
@@ -665,7 +693,7 @@ makeModel(const mjvGLCamera* cam, const mjvScene* scn, const mjbrContext* con,
                     heap, graph_builder, *con->sg_context);
 
                 instance->setMaterial(
-                    con->default_material,
+                    material,
                     heap, graph_builder, *con->sg_context);
             } break;
             case mjGEOM_MESH: {
@@ -677,7 +705,7 @@ makeModel(const mjvGLCamera* cam, const mjvScene* scn, const mjbrContext* con,
                         heap, graph_builder, *con->sg_context);
 
                     instance->setMaterial(
-                        con->default_material,
+                        material,
                         heap, graph_builder, *con->sg_context);
                 }
                 break;
@@ -702,7 +730,7 @@ makeModel(const mjvGLCamera* cam, const mjvScene* scn, const mjbrContext* con,
                         heap, graph_builder, *con->sg_context);
 
                     instance->setMaterial(
-                        con->default_material,
+                        material,
                         heap, graph_builder, *con->sg_context);
                 }
             } break;
