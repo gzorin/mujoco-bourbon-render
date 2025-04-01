@@ -90,21 +90,47 @@ makePlane(unsigned quad_count, const std::vector<Eigen::Vector3f>& positions,
         heap, graph_builder, sg_context);
 }
 
+void
+computeTangents(const Eigen::Vector3f& n, Eigen::Vector3f& r, Eigen::Vector3f& u) {
+    auto sign = n[2] < 0.0f ? -1.0f : 1.0f;
+    auto a = -1.0f / (sign + n[2]);
+    auto b = n[0] * n[1] * a;
+
+    r[0] = 1.0f + sign * n[0] * n[0] * a;
+    r[1] = sign * b;
+    r[2] = -sign * n[0];
+
+    u[0] = b;
+    u[1] = sign + n[1] * n[1] * a;
+    u[2] = -n[1];
+}
+
 bourbon::RefPtr<bourbon::Polygons>
 makeMesh(const mjModel* m, int meshid,
          bourbon::TaskHeap& heap, bourbon::TaskGraphBuilder& graph_builder, bourbon::SGContext& sg_context) {
     unsigned triangle_count = m->mesh_facenum[meshid];
 
-    std::vector<Eigen::Vector3f> positions;
-    positions.reserve(triangle_count * 3);
-
     int vertadr, numvert, normaladr, numface, texcoordadr;
     float normal[3], *v1, *v2, *v3, *n1, *n2, *n3, *t1, *t2, *t3;
+    float r1[3], u1[3];
+    float r2[3], u2[3];
+    float r3[3], u3[3];
 
     // get vertex and texcoord address for this mesh
     vertadr = m->mesh_vertadr[meshid];
     normaladr = m->mesh_normaladr[meshid];
     texcoordadr = m->mesh_texcoordadr[meshid];
+
+    unsigned vertex_count = triangle_count * 3;
+
+    std::vector<Eigen::Vector3f> positions, normals;
+    positions.reserve(vertex_count);
+    normals.reserve(vertex_count);
+
+    std::vector<Eigen::Vector2f> sts;
+    if (texcoordadr >= 0) {
+        sts.reserve(vertex_count);
+    }
 
     for (int face = m->mesh_faceadr[meshid];
         face < m->mesh_faceadr[meshid] + m->mesh_facenum[meshid];
@@ -125,11 +151,79 @@ makeMesh(const mjModel* m, int meshid,
         positions.push_back({
             v3[0], v3[1], v3[2]
         });
+
+        // compute normal addresses
+        n1 = m->mesh_normal + 3*(m->mesh_facenormal[3*face]   + normaladr);
+        n2 = m->mesh_normal + 3*(m->mesh_facenormal[3*face+1] + normaladr);
+        n3 = m->mesh_normal + 3*(m->mesh_facenormal[3*face+2] + normaladr);
+
+        normals.push_back({
+            n1[0], n1[1], n1[2]
+        });
+
+        normals.push_back({
+            n2[0], n2[1], n2[2]
+        });
+
+        normals.push_back({
+            n3[0], n3[1], n3[2]
+        });
+
+        // compute texcoord addresses
+        if (texcoordadr >= 0) {
+            t1 = m->mesh_texcoord + 2*(m->mesh_facetexcoord[3*face]   + texcoordadr);
+            t2 = m->mesh_texcoord + 2*(m->mesh_facetexcoord[3*face+1] + texcoordadr);
+            t3 = m->mesh_texcoord + 2*(m->mesh_facetexcoord[3*face+2] + texcoordadr);
+
+            sts.push_back({
+                t1[0], t1[1]
+            });
+
+            sts.push_back({
+                t2[0], t2[1]
+            });
+
+            sts.push_back({
+                t3[0], t3[1]
+            });
+        }
+    }
+
+    std::vector<Eigen::Vector3f> tangents(vertex_count, { 0, 0, 0 }), bitangents(vertex_count, { 0, 0, 0 });
+
+    auto it_tangents = tangents.begin();
+    auto it_bitangents = bitangents.begin();
+
+    for (const auto& normal : normals) {
+        computeTangents(normal, *it_tangents++, *it_bitangents++);
     }
 
     bourbon::Polygons::Triangles polygons_params;
 
     polygons_params.positions = positions.data();
+
+    polygons_params.normals = {
+        normals.data(),
+        bourbon::ShapeVarKind::Vertex
+    };
+
+    polygons_params.dPdU = {
+        tangents.data(),
+        bourbon::ShapeVarKind::Vertex
+    };
+
+    polygons_params.dPdV = {
+        bitangents.data(),
+        bourbon::ShapeVarKind::Vertex
+    };
+
+    if (texcoordadr >= 0) {
+        polygons_params.st = {
+            sts.empty() ? nullptr : sts.data(),
+            bourbon::ShapeVarKind::Vertex
+        };
+    }
+
     polygons_params.count     = triangle_count;
 
     return bourbon::Polygons::Create(
@@ -714,9 +808,45 @@ makeModel(const mjvGLCamera* cam, const mjvScene* scn, const mjbrContext* con,
                 if (scn->flexfaceused[geom->objid]) {
                     unsigned triangle_count = scn->flexfaceused[geom->objid];
 
+                    unsigned vertex_count = triangle_count * 3;
+
+                    std::vector<Eigen::Vector3f> tangents(vertex_count, { 0, 0, 0 }), bitangents(vertex_count, { 0, 0, 0 });
+
+                    auto p_normals = (const Eigen::Vector3f *)scn->flexnormal + 9*scn->flexfaceadr[geom->objid];
+
+                    auto it_tangents = tangents.begin();
+                    auto it_bitangents = bitangents.begin();
+
+                    for (auto it_normals = p_normals, it_normals_end = p_normals + vertex_count; it_normals != it_normals_end; ++it_normals) {
+                        computeTangents(*it_normals, *it_tangents++, *it_bitangents++);
+                    }
+
                     bourbon::Polygons::Triangles polygons_params;
 
                     polygons_params.positions = (Eigen::Vector3f *)scn->flexface + 9*scn->flexfaceadr[geom->objid];
+
+                    polygons_params.normals = {
+                        (Eigen::Vector3f *)scn->flexnormal + 9*scn->flexfaceadr[geom->objid],
+                        bourbon::ShapeVarKind::Vertex
+                    };
+
+                    polygons_params.dPdU = {
+                        tangents.data(),
+                        bourbon::ShapeVarKind::Vertex
+                    };
+
+                    polygons_params.dPdV = {
+                        bitangents.data(),
+                        bourbon::ShapeVarKind::Vertex
+                    };
+
+                    if (geom->texcoord && geom->matid >= 0) {
+                        polygons_params.st = {
+                            (Eigen::Vector2f *)scn->flextexcoord + 6*scn->flexfaceadr[geom->objid],
+                            bourbon::ShapeVarKind::Vertex
+                        };
+                    }
+
                     polygons_params.count     = triangle_count;
 
                     auto shape = bourbon::Polygons::Create(
