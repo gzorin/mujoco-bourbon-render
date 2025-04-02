@@ -477,34 +477,6 @@ void mjbr_destroyContext(mjbrContext* con) {
     delete con;
 }
 
-inline
-Eigen::Matrix4f
-LookAt(Eigen::Vector3f pos, Eigen::Vector3f forward, Eigen::Vector3f up) {
-    Eigen::Vector3f f = forward.normalized();
-    Eigen::Vector3f s = (f.cross(up)).normalized();
-    Eigen::Vector3f u = (s.cross(f)).normalized();
-
-    Eigen::Matrix4f result = Eigen::Matrix4f::Identity();
-
-    result(0, 0) = s[0];
-    result(0, 1) = s[1];
-    result(0, 2) = s[2];
-
-    result(1, 0) = u[0];
-    result(1, 1) = u[1];
-    result(1, 2) = u[2];
-
-    result(2, 0) = -f[0];
-    result(2, 1) = -f[1];
-    result(2, 2) = -f[2];
-
-    result(0, 3) = -s.dot(pos);
-    result(1, 3) = -u.dot(pos);
-    result(2, 3) =  f.dot(pos);
-
-    return result;
-}
-
 #if 0
 void mjr_orthoVec(float* res, const float* v) {
     float other[3] = {-1, 0, 0};
@@ -564,7 +536,7 @@ makeModel(const mjvGLCamera* cam, const mjvScene* scn, const mjbrContext* con,
 
         Eigen::Vector3f up = OrthoVec(forward);
 
-        Eigen::Matrix4f transform = LookAt(
+        Eigen::Matrix4f transform = bourbon::LookInDirection(
             { light->pos[0], light->pos[1], light->pos[2] },
             forward,
             up).inverse();
@@ -893,7 +865,7 @@ makeCamera(mjrRect viewport, const mjvGLCamera* cam,
 
     Eigen::Matrix4f world_to_eye, eye_to_clip, ndc_to_window;
 
-    world_to_eye = LookAt(
+    world_to_eye = bourbon::LookInDirection(
         { cam->pos[0], cam->pos[1], cam->pos[2] },
         { cam->forward[0], cam->forward[1], cam->forward[2] },
         { cam->up[0], cam->up[1], cam->up[2] });
