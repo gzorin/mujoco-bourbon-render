@@ -20,6 +20,7 @@
 #include <BourbonSG/ShadowSources/DirectionalShadow.h>
 #include <BourbonSG/Shapes/Polygons.h>
 #include <BourbonSG/Shapes/Quadric.h>
+#include <BourbonSG/Shapes/SDF3D.h>
 
 #include <BourbonTG/EncodeTasks.h>
 #include <BourbonTG/RenderTaskBuilder.h>
@@ -683,56 +684,21 @@ makeModel(const mjvGLCamera* cam, const mjvScene* scn, const mjbrContext* con,
                     heap, graph_builder, *con->sg_context);
             } break;
             case mjGEOM_CAPSULE: {
-                transform *= Eigen::Scaling(size[0], size[1], size[2]);
-
-                auto av = 0.5f * (size[0] + size[1]);
+                auto r = size[0];
+                auto h = size[2] * 2;
 
                 node = model->createNode();
 
-                //
-                auto cylinder_instance = node->addShape(
-                    con->cylinder,
+                auto capsule_instance = node->addShape(
+                    bourbon::SDF3D::Create(
+                        bourbon::SDF3D::CapsuleParams {
+                            .radius = r,
+                            .height = h
+                        },
+                        heap, graph_builder, *con->sg_context),
                     heap, graph_builder, *con->sg_context);
 
-                cylinder_instance->setMaterial(
-                    material,
-                    heap, graph_builder, *con->sg_context);
-
-                //
-                Eigen::Affine3f top_sphere_transform = Eigen::Affine3f::Identity();
-                top_sphere_transform *= Eigen::Scaling(1.0f, 1.0f, av / size[2]);
-                top_sphere_transform *= Eigen::Translation3f(0, 0, (size[2] - av) / av + 1.0);
-
-                auto top_sphere_node = model->createNode();
-                node->addChildNode(*top_sphere_node);
-
-                top_sphere_node->setTransformer(
-                    bourbon::MatrixTransformer::Create(top_sphere_transform));
-
-                auto top_sphere_instance = top_sphere_node->addShape(
-                    con->sphere_top,
-                    heap, graph_builder, *con->sg_context);
-
-                top_sphere_instance->setMaterial(
-                    material,
-                    heap, graph_builder, *con->sg_context);
-
-                //
-                Eigen::Affine3f bottom_sphere_transform = Eigen::Affine3f::Identity();
-                bottom_sphere_transform *= Eigen::Scaling(1.0f, 1.0f, av / size[2]);
-                bottom_sphere_transform *= Eigen::Translation3f(0, 0, (av - size[2]) / av - 1.0);
-
-                auto bottom_sphere_node = model->createNode();
-                node->addChildNode(*bottom_sphere_node);
-
-                bottom_sphere_node->setTransformer(
-                    bourbon::MatrixTransformer::Create(bottom_sphere_transform));
-
-                auto bottom_sphere_instance = bottom_sphere_node->addShape(
-                    con->sphere_bottom,
-                    heap, graph_builder, *con->sg_context);
-
-                bottom_sphere_instance->setMaterial(
+                capsule_instance->setMaterial(
                     material,
                     heap, graph_builder, *con->sg_context);
             } break;
