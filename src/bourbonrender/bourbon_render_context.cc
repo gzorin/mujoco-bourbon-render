@@ -2,6 +2,7 @@
 #include <mujoco/mjmodel.h>
 #include <mujoco/mujoco.h>
 
+#include <BourbonRenderer/BXDFIntegrationPipelines.h>
 #include <BourbonRenderer/Passes/ClearFramebufferPass.h>
 #include <BourbonRenderer/Passes/DepthAndBXDFPass.h>
 #include <BourbonRenderer/Passes/ForwardIntegrationPass.h>
@@ -11,6 +12,7 @@
 
 #include <BourbonSG/IdentityTransformer.h>
 #include <BourbonSG/LightSources/DistantLight.h>
+#include <BourbonSG/LightSources/PointLight.h>
 #include <BourbonSG/LightSources/SpotLight.h>
 #include <BourbonSG/MatrixTransformer.h>
 #include <BourbonSG/Material.h>
@@ -18,6 +20,7 @@
 #include <BourbonSG/Model.h>
 #include <BourbonSG/Pattern.h>
 #include <BourbonSG/ShadowSources/DirectionalShadow.h>
+#include <BourbonSG/ShadowSources/OmniDirectionalShadow.h>
 #include <BourbonSG/Shapes/Polygons.h>
 #include <BourbonSG/Shapes/Quadric.h>
 #include <BourbonSG/Shapes/SDF3D.h>
@@ -545,40 +548,50 @@ makeModel(const mjvGLCamera* cam, const mjvScene* scn, const mjbrContext* con,
         bourbon::RefPtr<bourbon::LightSource> light_source;
         bourbon::RefPtr<bourbon::ShadowSource> shadow_source;
 
-        if (light->directional) {
-            light_source = bourbon::DistantLight::Create({
-                .color = { light->diffuse[0], light->diffuse[1], light->diffuse[2] },
-            },
-            heap, graph_builder, *con->sg_context);
-
-            if (light->castshadow) {
-                shadow_source = bourbon::DirectionalShadow::Create(
-                    bourbon::DirectionalShadow::DistantParams {
-                        .size = (unsigned)con->shadow_size,
-                        .width = con->shadow_clip * 2.0f, .height = con->shadow_clip * 2.0f,
-                        .near = cam->frustum_near, .far = cam->frustum_far,
-                        .bias = { 0.0, 0.1 }
-                    },
+        switch (light->type) {
+            case mjLIGHT_POINT: {
+                light_source = bourbon::PointLight::Create({
+                    .color = { light->diffuse[0], light->diffuse[1], light->diffuse[2] },
+                },
                 heap, graph_builder, *con->sg_context);
-            }
-        }
-        else {
-            light_source = bourbon::SpotLight::Create({
-                .color = { light->diffuse[0], light->diffuse[1], light->diffuse[2] },
-                .coneangle = light->cutoff * con->shadow_scale
-            },
-            heap, graph_builder, *con->sg_context);
-
-            if (light->castshadow) {
-                shadow_source = bourbon::DirectionalShadow::Create(
-                    bourbon::DirectionalShadow::SpotParams {
-                        .size = (unsigned)con->shadow_size,
-                        .coneangle = light->cutoff,
-                        .near = cam->frustum_near, .far = cam->frustum_far,
-                        .bias = { 0.0, 0.1 }
-                    },
+            } break;
+            case mjLIGHT_SPOT: {
+                light_source = bourbon::SpotLight::Create({
+                    .color = { light->diffuse[0], light->diffuse[1], light->diffuse[2] },
+                    .coneangle = light->cutoff * con->shadow_scale
+                },
                 heap, graph_builder, *con->sg_context);
-            }
+
+                if (light->castshadow) {
+                    shadow_source = bourbon::DirectionalShadow::Create(
+                        bourbon::DirectionalShadow::SpotParams {
+                            .size = (unsigned)con->shadow_size,
+                            .coneangle = light->cutoff,
+                            .near = cam->frustum_near, .far = cam->frustum_far,
+                            .bias = { 0.0, 0.1 }
+                        },
+                    heap, graph_builder, *con->sg_context);
+                }
+                } break;
+            case mjLIGHT_DIRECTIONAL: {
+                light_source = bourbon::DistantLight::Create({
+                    .color = { light->diffuse[0], light->diffuse[1], light->diffuse[2] },
+                },
+                heap, graph_builder, *con->sg_context);
+
+                if (light->castshadow) {
+                    shadow_source = bourbon::DirectionalShadow::Create(
+                        bourbon::DirectionalShadow::DistantParams {
+                            .size = (unsigned)con->shadow_size,
+                            .width = con->shadow_clip * 2.0f, .height = con->shadow_clip * 2.0f,
+                            .near = cam->frustum_near, .far = cam->frustum_far,
+                            .bias = { 0.0, 0.1 }
+                        },
+                    heap, graph_builder, *con->sg_context);
+                }
+            } break;
+            default:
+                break;
         }
 
         if (light_source) {
@@ -662,11 +675,7 @@ makeModel(const mjvGLCamera* cam, const mjvScene* scn, const mjbrContext* con,
                 node = model->createNode();
 
                 auto instance = node->addShape(
-                    shape,
-                    heap, graph_builder, *con->sg_context);
-
-                instance->setMaterial(
-                    material,
+                    shape, material,
                     heap, graph_builder, *con->sg_context);
             } break;
             case mjGEOM_SPHERE:
@@ -676,11 +685,7 @@ makeModel(const mjvGLCamera* cam, const mjvScene* scn, const mjbrContext* con,
                 node = model->createNode();
 
                 auto instance = node->addShape(
-                    con->sphere,
-                    heap, graph_builder, *con->sg_context);
-
-                instance->setMaterial(
-                    material,
+                    con->sphere, material,
                     heap, graph_builder, *con->sg_context);
             } break;
             case mjGEOM_CAPSULE: {
@@ -696,9 +701,6 @@ makeModel(const mjvGLCamera* cam, const mjvScene* scn, const mjbrContext* con,
                             .height = h
                         },
                         heap, graph_builder, *con->sg_context),
-                    heap, graph_builder, *con->sg_context);
-
-                capsule_instance->setMaterial(
                     material,
                     heap, graph_builder, *con->sg_context);
             } break;
@@ -708,11 +710,7 @@ makeModel(const mjvGLCamera* cam, const mjvScene* scn, const mjbrContext* con,
                 node = model->createNode();
 
                 auto instance = node->addShape(
-                    con->cylinder,
-                    heap, graph_builder, *con->sg_context);
-
-                instance->setMaterial(
-                    material,
+                    con->cylinder, material,
                     heap, graph_builder, *con->sg_context);
             } break;
             case mjGEOM_BOX: {
@@ -721,11 +719,7 @@ makeModel(const mjvGLCamera* cam, const mjvScene* scn, const mjbrContext* con,
                 node = model->createNode();
 
                 auto instance = node->addShape(
-                    con->box,
-                    heap, graph_builder, *con->sg_context);
-
-                instance->setMaterial(
-                    material,
+                    con->box, material,
                     heap, graph_builder, *con->sg_context);
             } break;
             case mjGEOM_MESH: {
@@ -733,11 +727,7 @@ makeModel(const mjvGLCamera* cam, const mjvScene* scn, const mjbrContext* con,
                     node = model->createNode();
 
                     auto instance = node->addShape(
-                        con->mesh_shapes[geom->dataid / 2],
-                        heap, graph_builder, *con->sg_context);
-
-                    instance->setMaterial(
-                        material,
+                        con->mesh_shapes[geom->dataid / 2], material,
                         heap, graph_builder, *con->sg_context);
                 }
                 break;
@@ -794,11 +784,7 @@ makeModel(const mjvGLCamera* cam, const mjvScene* scn, const mjbrContext* con,
                         node = model->createNode();
 
                     auto instance = node->addShape(
-                        shape,
-                        heap, graph_builder, *con->sg_context);
-
-                    instance->setMaterial(
-                        material,
+                        shape, material,
                         heap, graph_builder, *con->sg_context);
                 }
             } break;
@@ -901,7 +887,10 @@ void mjbr_render(
 
     // Build world:
     auto world = bourbon::World::Create(*con->renderer_context);
+    auto bxdf_integration_pipelines = bourbon::BXDFIntegrationPipelines::Create(*con->renderer_context);
+
     world->update(*model, *frame_heap, *frame_graph_builder);
+    bxdf_integration_pipelines->update(*world, *frame_heap, *frame_graph_builder);
 
     // Render:
     auto extent = bourbon::DeviceImage<2>::Extent {
@@ -949,7 +938,9 @@ void mjbr_render(
         *frame_graph_builder);
 
     depth_pass->render(
-        camera.get(), world.get(), nullptr,
+        camera.get(), world.get(),
+        nullptr, nullptr,
+        bxdf_integration_pipelines.get(),
         depth_and_bxdf_buffer.get(),
         *frame_graph_builder);
 
@@ -961,7 +952,7 @@ void mjbr_render(
 #if 1
     forward_integration_pass->render(
         camera.get(), world.get(),
-        nullptr,
+        nullptr, nullptr,
         nullptr, nullptr,
         depth_and_bxdf_buffer.get(),
         color_buffer.get(),
@@ -973,7 +964,6 @@ void mjbr_render(
     forward_viz_pass->render(
         camera.get(), forward_viz_pass_params,
         world.get(),
-        nullptr, nullptr,
         depth_and_bxdf_buffer.get(),
         color_buffer.get(),
         *frame_graph_builder);
@@ -984,6 +974,8 @@ void mjbr_render(
     auto command_buffer = bourbon::CommandBuffer::Create(
         *con->core_context->getCommandQueue(),
         *con->core_context);
+
+    command_buffer->useResourceResidencySet(world->resource_residency_set());
 
     auto frame_graph_batches = bourbon::TaskBatches::Create(*frame_graph);
     EncodeTasks(*frame_graph_batches, *command_buffer, *con->core_context);
