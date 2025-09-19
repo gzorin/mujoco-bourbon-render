@@ -3,6 +3,9 @@
 #include <mujoco/mujoco.h>
 
 #include <BourbonRenderer/BXDFIntegrationPipelines.h>
+#include <BourbonRenderer/IndirectDraws.h>
+#include <BourbonRenderer/IndirectDrawPipelines.h>
+#include <BourbonRenderer/Passes/CameraCullPass.h>
 #include <BourbonRenderer/Passes/ClearFramebufferPass.h>
 #include <BourbonRenderer/Passes/DepthAndBXDFPass.h>
 #include <BourbonRenderer/Passes/ForwardIntegrationPass.h>
@@ -889,8 +892,14 @@ void mjbr_render(
     auto world = bourbon::World::Create(*con->renderer_context);
     auto bxdf_integration_pipelines = bourbon::BXDFIntegrationPipelines::Create(*con->renderer_context);
 
+    auto indirect_draw_pipelines = bourbon::IndirectDrawPipelines::Create(*con->renderer_context);
+    auto indirect_draws        = bourbon::IndirectDraws::Create(*con->renderer_context);
+
     world->update(*model, *frame_heap, *frame_graph_builder);
     bxdf_integration_pipelines->update(*world, *frame_heap, *frame_graph_builder);
+
+    indirect_draw_pipelines->update(*world, *frame_heap, *frame_graph_builder);
+    indirect_draws->update(*world, *indirect_draw_pipelines, *frame_heap, *frame_graph_builder);
 
     // Render:
     auto extent = bourbon::DeviceImage<2>::Extent {
@@ -904,6 +913,9 @@ void mjbr_render(
         MTL::PixelFormatDepth32Float_Stencil8, extent,
         MTL::TextureUsageShaderRead | MTL::TextureUsageRenderTarget | MTL::TextureUsagePixelFormatView,
         *frame_heap);
+
+    auto camera_cull_pass =
+        bourbon::CameraCullPass::Create({ indirect_draws.get()->draws_size() }, *frame_heap, *con->renderer_context);
 
     auto clear_framebuffer_pass = bourbon::ClearFramebufferPass::Create(
         extent,
@@ -933,13 +945,15 @@ void mjbr_render(
     };
 
     //
+    camera_cull_pass->run(camera.get(), world.get(), indirect_draws.get(), *frame_heap, *frame_graph_builder);
+
     clear_framebuffer_pass->render(
         color_buffer.get(),
         *frame_graph_builder);
 
     depth_pass->render(
         camera.get(), world.get(),
-        nullptr, nullptr,
+        indirect_draws.get(), camera_cull_pass->draws(),
         bxdf_integration_pipelines.get(),
         depth_and_bxdf_buffer.get(),
         *frame_graph_builder);
@@ -952,7 +966,7 @@ void mjbr_render(
 #if 1
     forward_integration_pass->render(
         camera.get(), world.get(),
-        nullptr, nullptr,
+        indirect_draws.get(), camera_cull_pass->draws(),
         nullptr, nullptr,
         depth_and_bxdf_buffer.get(),
         color_buffer.get(),
