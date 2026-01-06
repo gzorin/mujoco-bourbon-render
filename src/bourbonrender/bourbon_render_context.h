@@ -1,6 +1,9 @@
 #pragma once
 
+#include <BourbonRenderer/BXDFIntegrationPipelines.h>
+#include <BourbonRenderer/IndirectDraws.h>
 #include <BourbonRenderer/RendererContext.h>
+#include <BourbonRenderer/World.h>
 
 #include <BourbonSG/Camera.h>
 #include <BourbonSG/Material.h>
@@ -24,6 +27,10 @@ struct mjbrContext {
     std::unique_ptr<bourbon::RendererContext>    renderer_context;
 
     std::unique_ptr<bourbon::TaskHeap>           context_heap;
+
+    std::unique_ptr<bourbon::World>                    world;
+    std::unique_ptr<bourbon::BXDFIntegrationPipelines> bxdf_integration_pipelines;
+    std::unique_ptr<bourbon::IndirectDraws>            indirect_draws;
 
     bourbon::RefPtr<bourbon::Material>           default_material;
 

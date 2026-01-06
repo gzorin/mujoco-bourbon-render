@@ -4,9 +4,8 @@
 
 #include <BourbonRenderer/BXDFIntegrationPipelines.h>
 #include <BourbonRenderer/IndirectDraws.h>
-#include <BourbonRenderer/IndirectDrawPipelines.h>
-#include <BourbonRenderer/Passes/CameraCullPass.h>
 #include <BourbonRenderer/Passes/ClearFramebufferPass.h>
+#include <BourbonRenderer/Passes/CullIndirectDrawsPass.h>
 #include <BourbonRenderer/Passes/DepthAndBXDFPass.h>
 #include <BourbonRenderer/Passes/ForwardIntegrationPass.h>
 #include <BourbonRenderer/Passes/ForwardVizPass.h>
@@ -27,6 +26,7 @@
 #include <BourbonSG/Shapes/Polygons.h>
 #include <BourbonSG/Shapes/Quadric.h>
 #include <BourbonSG/Shapes/SDF3D.h>
+#include <BourbonSG/Shapes/TriangleMesh.h>
 
 #include <BourbonTG/EncodeTasks.h>
 #include <BourbonTG/RenderTaskBuilder.h>
@@ -63,6 +63,10 @@ mjbrContext* mjbr_createContext(
 
     context->context_heap = std::make_unique<bourbon::TaskHeap>(*context->core_context);
 
+    context->world = bourbon::World::Create(*context->renderer_context);
+    context->bxdf_integration_pipelines = bourbon::BXDFIntegrationPipelines::Create(*context->renderer_context);
+    context->indirect_draws = bourbon::IndirectDraws::Create(*context->renderer_context);
+
     return context.release();
 }
 
@@ -87,7 +91,7 @@ makePlane(unsigned quad_count, const std::vector<Eigen::Vector3f>& positions,
 
     bourbon::Polygons::Convex polygons_params;
 
-    polygons_params.positions      = positions.data();
+    polygons_params.positions      = bourbon::MakeShapeVarSource(positions.data());
     polygons_params.count          = quad_count;
     polygons_params.indices_counts = indices_counts.data();
     polygons_params.indices        = indices.data();
@@ -112,7 +116,7 @@ computeTangents(const Eigen::Vector3f& n, Eigen::Vector3f& r, Eigen::Vector3f& u
     u[2] = -n[1];
 }
 
-bourbon::RefPtr<bourbon::Polygons>
+bourbon::RefPtr<bourbon::TriangleMesh>
 makeMesh(const mjModel* m, int meshid,
          bourbon::TaskHeap& heap, bourbon::TaskGraphBuilder& graph_builder, bourbon::SGContext& sg_context) {
     unsigned triangle_count = m->mesh_facenum[meshid];
@@ -205,36 +209,32 @@ makeMesh(const mjModel* m, int meshid,
         computeTangents(normal, *it_tangents++, *it_bitangents++);
     }
 
-    bourbon::Polygons::Triangles polygons_params;
+    bourbon::TriangleMesh::Params triangle_mesh_params;
 
-    polygons_params.positions = positions.data();
+    triangle_mesh_params.positions = bourbon::MakeShapeVarSource(positions.data());
 
-    polygons_params.normals = {
-        normals.data(),
-        bourbon::ShapeVarKind::Vertex
-    };
+    triangle_mesh_params.normals = bourbon::MakeShapeVar(
+        bourbon::ShapeVarKind::Vertex,
+        normals.data());
 
-    polygons_params.dPdU = {
-        tangents.data(),
-        bourbon::ShapeVarKind::Vertex
-    };
+    triangle_mesh_params.dPdU = bourbon::MakeShapeVar(
+        bourbon::ShapeVarKind::Vertex,
+        tangents.data());
 
-    polygons_params.dPdV = {
-        bitangents.data(),
-        bourbon::ShapeVarKind::Vertex
-    };
+    triangle_mesh_params.dPdV = bourbon::MakeShapeVar(
+        bourbon::ShapeVarKind::Vertex,
+        bitangents.data());
 
     if (texcoordadr >= 0) {
-        polygons_params.st = {
-            sts.empty() ? nullptr : sts.data(),
-            bourbon::ShapeVarKind::Vertex
-        };
+        triangle_mesh_params.st = bourbon::MakeShapeVar(
+            bourbon::ShapeVarKind::Vertex,
+            sts.empty() ? nullptr : sts.data());
     }
 
-    polygons_params.count     = triangle_count;
+    triangle_mesh_params.count     = triangle_count;
 
-    return bourbon::Polygons::Create(
-        polygons_params,
+    return bourbon::TriangleMesh::Create(
+        triangle_mesh_params,
         heap, graph_builder, sg_context);
 }
 
@@ -423,7 +423,7 @@ void makeBuiltin(const mjModel* m, mjbrContext* con,
 
     bourbon::Polygons::Convex box_polygons_params;
 
-    box_polygons_params.positions      = box_positions.data();
+    box_polygons_params.positions      = bourbon::MakeShapeVarSource(box_positions.data());
     box_polygons_params.count          = 6;
     box_polygons_params.indices_counts = box_indices_counts.data();
     box_polygons_params.indices        = box_indices.data();
@@ -552,13 +552,7 @@ makeModel(const mjvGLCamera* cam, const mjvScene* scn, const mjbrContext* con,
         bourbon::RefPtr<bourbon::ShadowSource> shadow_source;
 
         switch (light->type) {
-            case mjLIGHT_POINT: {
-                light_source = bourbon::PointLight::Create({
-                    .color = { light->diffuse[0], light->diffuse[1], light->diffuse[2] },
-                },
-                heap, graph_builder, *con->sg_context);
-            } break;
-            case mjLIGHT_SPOT: {
+            case mjtLightType::mjLIGHT_SPOT: {
                 light_source = bourbon::SpotLight::Create({
                     .color = { light->diffuse[0], light->diffuse[1], light->diffuse[2] },
                     .coneangle = light->cutoff * con->shadow_scale
@@ -575,8 +569,8 @@ makeModel(const mjvGLCamera* cam, const mjvScene* scn, const mjbrContext* con,
                         },
                     heap, graph_builder, *con->sg_context);
                 }
-                } break;
-            case mjLIGHT_DIRECTIONAL: {
+            } break;
+            case mjtLightType::mjLIGHT_DIRECTIONAL: {
                 light_source = bourbon::DistantLight::Create({
                     .color = { light->diffuse[0], light->diffuse[1], light->diffuse[2] },
                 },
@@ -587,6 +581,22 @@ makeModel(const mjvGLCamera* cam, const mjvScene* scn, const mjbrContext* con,
                         bourbon::DirectionalShadow::DistantParams {
                             .size = (unsigned)con->shadow_size,
                             .width = con->shadow_clip * 2.0f, .height = con->shadow_clip * 2.0f,
+                            .near = cam->frustum_near, .far = cam->frustum_far,
+                            .bias = { 0.0, 0.1 }
+                        },
+                    heap, graph_builder, *con->sg_context);
+                }
+            } break;
+            case mjtLightType::mjLIGHT_POINT: {
+                light_source = bourbon::PointLight::Create({
+                    .color = { light->diffuse[0], light->diffuse[1], light->diffuse[2] },
+                },
+                heap, graph_builder, *con->sg_context);
+
+                if (light->castshadow) {
+                    shadow_source = bourbon::OmniDirectionalShadow::Create(
+                        bourbon::OmniDirectionalShadow::Params {
+                            .size = (unsigned)con->shadow_size,
                             .near = cam->frustum_near, .far = cam->frustum_far,
                             .bias = { 0.0, 0.1 }
                         },
@@ -752,36 +762,32 @@ makeModel(const mjvGLCamera* cam, const mjvScene* scn, const mjbrContext* con,
                         computeTangents(*it_normals, *it_tangents++, *it_bitangents++);
                     }
 
-                    bourbon::Polygons::Triangles polygons_params;
+                    bourbon::TriangleMesh::Params triangle_mesh_params;
 
-                    polygons_params.positions = (Eigen::Vector3f *)scn->flexface + 9*scn->flexfaceadr[geom->objid];
+                    triangle_mesh_params.positions = bourbon::MakeShapeVarSource((Eigen::Vector3f *)scn->flexface + 9*scn->flexfaceadr[geom->objid]);
 
-                    polygons_params.normals = {
-                        (Eigen::Vector3f *)scn->flexnormal + 9*scn->flexfaceadr[geom->objid],
-                        bourbon::ShapeVarKind::Vertex
-                    };
+                    triangle_mesh_params.normals = bourbon::MakeShapeVar(
+                        bourbon::ShapeVarKind::Vertex,
+                        (Eigen::Vector3f *)scn->flexnormal + 9*scn->flexfaceadr[geom->objid]);
 
-                    polygons_params.dPdU = {
-                        tangents.data(),
-                        bourbon::ShapeVarKind::Vertex
-                    };
+                    triangle_mesh_params.dPdU = bourbon::MakeShapeVar(
+                        bourbon::ShapeVarKind::Vertex,
+                        tangents.data());
 
-                    polygons_params.dPdV = {
-                        bitangents.data(),
-                        bourbon::ShapeVarKind::Vertex
-                    };
+                    triangle_mesh_params.dPdV = bourbon::MakeShapeVar(
+                        bourbon::ShapeVarKind::Vertex,
+                        bitangents.data());
 
                     if (geom->texcoord && geom->matid >= 0) {
-                        polygons_params.st = {
-                            (Eigen::Vector2f *)scn->flextexcoord + 6*scn->flexfaceadr[geom->objid],
-                            bourbon::ShapeVarKind::Vertex
-                        };
+                        triangle_mesh_params.st = bourbon::MakeShapeVar(
+                            bourbon::ShapeVarKind::Vertex,
+                            (Eigen::Vector2f *)scn->flextexcoord + 6*scn->flexfaceadr[geom->objid]);
                     }
 
-                    polygons_params.count     = triangle_count;
+                    triangle_mesh_params.count     = triangle_count;
 
-                    auto shape = bourbon::Polygons::Create(
-                        polygons_params,
+                    auto shape = bourbon::TriangleMesh::Create(
+                        triangle_mesh_params,
                         heap, graph_builder, *con->sg_context);
 
                         node = model->createNode();
@@ -888,18 +894,10 @@ void mjbr_render(
     auto camera_buffer = makeCamera(viewport, &cam, con);
     auto camera = bourbon::NewResource<bourbon::Camera, bourbon::DeviceStorage::Private>(camera_buffer);
 
-    // Build world:
-    auto world = bourbon::World::Create(*con->renderer_context);
-    auto bxdf_integration_pipelines = bourbon::BXDFIntegrationPipelines::Create(*con->renderer_context);
-
-    auto indirect_draw_pipelines = bourbon::IndirectDrawPipelines::Create(*con->renderer_context);
-    auto indirect_draws        = bourbon::IndirectDraws::Create(*con->renderer_context);
-
-    world->update(*model, *frame_heap, *frame_graph_builder);
-    bxdf_integration_pipelines->update(*world, *frame_heap, *frame_graph_builder);
-
-    indirect_draw_pipelines->update(*world, *frame_heap, *frame_graph_builder);
-    indirect_draws->update(*world, *indirect_draw_pipelines, *frame_heap, *frame_graph_builder);
+    // Update world:
+    con->world->update(*model, *frame_heap, *frame_graph_builder);
+    con->bxdf_integration_pipelines->update(*con->world, *frame_heap, *frame_graph_builder);
+    con->indirect_draws->update(*con->world, *frame_heap, *frame_graph_builder);
 
     // Render:
     auto extent = bourbon::DeviceImage<2>::Extent {
@@ -914,8 +912,8 @@ void mjbr_render(
         MTL::TextureUsageShaderRead | MTL::TextureUsageRenderTarget | MTL::TextureUsagePixelFormatView,
         *frame_heap);
 
-    auto camera_cull_pass =
-        bourbon::CameraCullPass::Create({ indirect_draws.get()->draws_size() }, *frame_heap, *con->renderer_context);
+    auto cull_indirect_draws_pass =
+        bourbon::CullIndirectDraws::Create({ con->indirect_draws.get()->draws_size() }, *frame_heap, *con->renderer_context);
 
     auto clear_framebuffer_pass = bourbon::ClearFramebufferPass::Create(
         extent,
@@ -925,7 +923,7 @@ void mjbr_render(
 
     auto depth_pass = bourbon::DepthAndBXDFPass::Create(
         extent, 1,
-        *frame_heap, *con->renderer_context);
+        *con->renderer_context);
 
     auto shadow_pass = bourbon::ShadowPass::Create(
         *frame_heap, *con->renderer_context);
@@ -945,28 +943,28 @@ void mjbr_render(
     };
 
     //
-    camera_cull_pass->run(camera.get(), world.get(), indirect_draws.get(), *frame_heap, *frame_graph_builder);
+    cull_indirect_draws_pass->run(camera.get(), con->world.get(), con->indirect_draws.get(), *frame_heap, *frame_graph_builder);
 
     clear_framebuffer_pass->render(
         color_buffer.get(),
         *frame_graph_builder);
 
     depth_pass->render(
-        camera.get(), world.get(),
-        indirect_draws.get(), camera_cull_pass->draws(),
-        bxdf_integration_pipelines.get(),
+        camera.get(), con->world.get(),
+        con->indirect_draws.get(), cull_indirect_draws_pass->draws(),
+        con->bxdf_integration_pipelines.get(),
         depth_and_bxdf_buffer.get(),
         *frame_graph_builder);
 
     shadow_pass->render(
-        camera.get(), world.get(),
+        camera.get(), con->world.get(),
         depth_and_bxdf_buffer.get(),
         *frame_heap, *frame_graph_builder);
 
 #if 1
     forward_integration_pass->render(
-        camera.get(), world.get(),
-        indirect_draws.get(), camera_cull_pass->draws(),
+        camera.get(), con->world.get(),
+        con->indirect_draws.get(), cull_indirect_draws_pass->draws(),
         nullptr, nullptr,
         depth_and_bxdf_buffer.get(),
         color_buffer.get(),
@@ -977,7 +975,7 @@ void mjbr_render(
 #if 0
     forward_viz_pass->render(
         camera.get(), forward_viz_pass_params,
-        world.get(),
+        con->world.get(),
         depth_and_bxdf_buffer.get(),
         color_buffer.get(),
         *frame_graph_builder);
@@ -989,7 +987,7 @@ void mjbr_render(
         *con->core_context->getCommandQueue(),
         *con->core_context);
 
-    command_buffer->useResourceResidencySet(world->resource_residency_set());
+    command_buffer->useResourceResidencySet(con->world->resource_residency_set());
 
     auto frame_graph_batches = bourbon::TaskBatches::Create(*frame_graph);
     EncodeTasks(*frame_graph_batches, *command_buffer, *con->core_context);
