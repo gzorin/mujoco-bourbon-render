@@ -1,3 +1,5 @@
+#include <Metal/MTLSampler.hpp>
+#include <Metal/MTLTexture.hpp>
 #include <mujoco/mjbourbonrender.h>
 #include <mujoco/mjmodel.h>
 #include <mujoco/mujoco.h>
@@ -27,6 +29,9 @@
 #include <BourbonSG/Shapes/Quadric.h>
 #include <BourbonSG/Shapes/SDF3D.h>
 #include <BourbonSG/Shapes/TriangleMesh.h>
+#include <BourbonSG/TextureMaps/CubeTextureMap.h>
+#include <BourbonSG/TextureMaps/TextureCoordMaps.h>
+#include <BourbonSG/TextureMaps/TextureMap2D.h>
 
 #include <BourbonTG/EncodeTasks.h>
 #include <BourbonTG/RenderTaskBuilder.h>
@@ -236,6 +241,137 @@ makeMesh(const mjModel* m, int meshid,
     return bourbon::TriangleMesh::Create(
         triangle_mesh_params,
         heap, graph_builder, sg_context);
+}
+
+void makeTextures(const mjModel* m, mjbrContext* con,
+                  bourbon::TaskHeap& heap, bourbon::TaskGraphBuilder& graph_builder) {
+    con->textures.resize(m->ntex);
+
+    for (int i = 0; i < m->ntex; ++i) {
+        MTL::PixelFormat format = MTL::PixelFormatRGBA8Unorm;
+
+        if (m->tex_type[i] == mjTEXTURE_2D) {
+            auto texture = bourbon::NewImage<2, bourbon::DeviceStorage::Managed>(
+                format, { m->tex_width[i], m->tex_height[i] }, MTL::TextureUsageShaderRead, *con->core_context);
+
+            con->textures[i] = texture;
+
+            if (m->tex_nchannel[i] == 4) {
+                texture.setContents(
+                    m->tex_data + m->tex_adr[i],
+                    { m->tex_width[i], m->tex_height[i] }, { 4, 4 * m->tex_width[i] },
+                    { 0, 0 },
+                    0);
+            }
+            else if (m->tex_nchannel[i] == 3) {
+                auto psrc3 = m->tex_data + m->tex_adr[i];
+
+                std::vector<uint8_t> src4(m->tex_width[i] * m->tex_width[i] * 4);
+                auto psrc4 = src4.data();
+
+                for (int y = 0; y < m->tex_height[i]; ++y) {
+                    for (int x = 0; x < m->tex_width[i]; ++x) {
+                        psrc4[0] = psrc3[0];
+                        psrc4[1] = psrc3[1];
+                        psrc4[2] = psrc3[2];
+                        psrc4[3] = 0xFF;
+
+                        psrc3 += 3;
+                        psrc4 += 4;
+                    }
+                }
+
+                texture.setContents(
+                    src4.data(),
+                    { m->tex_width[i], m->tex_height[i] }, { 4, 4 * m->tex_width[i] },
+                    { 0, 0 },
+                    0);
+            }
+        }
+        else if (m->tex_type[i] == mjTEXTURE_CUBE || m->tex_type[i] == mjTEXTURE_SKYBOX) {
+            auto size = m->tex_width[i];
+
+            auto texture = bourbon::NewCubeImage<bourbon::DeviceStorage::Managed>(
+                format, size, MTL::TextureUsageShaderRead, *con->core_context);
+
+            con->textures[i] = texture;
+
+            if (m->tex_nchannel[i] == 4) {
+                for (unsigned face = 0; face < 6; ++face) {
+                    if (m->tex_width[i] == m->tex_height[i]) {
+                        texture.setContents(
+                            m->tex_data + m->tex_adr[i],
+                            { size, size }, { 4, 4 * size },
+                            { 0, 0 },
+                            face);
+                    }
+                    else {
+                        for (unsigned face = 0; face < 6; ++face) {
+                            texture.setContents(
+                                m->tex_data + m->tex_adr[i] + face * 4 * size * size,
+                                { size, size }, { 4, 4 * size },
+                                { 0, 0 },
+                                face);
+                        }
+                    }
+                }
+            }
+            else if (m->tex_nchannel[i] == 3) {
+                std::vector<uint8_t> src4(size * size * 4);
+
+                for (unsigned face = 0; face < 6; ++face) {
+                    if ((m->tex_width[i] != m->tex_height[i]) || face == 0) {
+                        auto psrc3 = m->tex_data + m->tex_adr[i] + face * 3 * size * size;
+                        auto psrc4 = src4.data();
+
+                        for (int y = 0; y < size; ++y) {
+                            for (int x = 0; x < size; ++x) {
+                                psrc4[0] = psrc3[0];
+                                psrc4[1] = psrc3[1];
+                                psrc4[2] = psrc3[2];
+                                psrc4[3] = 0xFF;
+
+                                psrc3 += 3;
+                                psrc4 += 4;
+                            }
+                        }
+                    }
+
+                    texture.setContents(
+                        src4.data(),
+                        { size, size }, { 4, 4 * size },
+                        { 0, 0 },
+                        face);
+                }
+            }
+        }
+    }
+}
+
+void makeMaterials(const mjModel* m, mjbrContext* con,
+                   bourbon::TaskHeap& heap, bourbon::TaskGraphBuilder& graph_builder) {
+    con->material_textures.resize(m->nmat * mjNTEXROLE);
+    con->material_texture_uniforms.resize(m->nmat);
+    con->material_texture_repeats.resize(m->nmat);
+
+    for (int i = 0; i < m->nmat; ++i) {
+        if (m->mat_texid[i * mjNTEXROLE + mjTEXROLE_RGB] == -1) {
+            continue;
+        }
+
+        for (int j = 0; j < mjNTEXROLE; ++j) {
+            auto texid = m->mat_texid[i * mjNTEXROLE + j];
+
+            if (texid == -1) {
+                continue;
+            }
+
+            con->material_textures[i * mjNTEXROLE + j] = con->textures[texid];
+        }
+
+        con->material_texture_uniforms[i] = m->mat_texuniform[i];
+        con->material_texture_repeats[i] = { m->mat_texrepeat[i * 2], m->mat_texrepeat[i * 2 + 1] };
+    }
 }
 
 void makePlanes(const mjModel* m, mjbrContext* con,
@@ -457,10 +593,10 @@ void mjbr_initContext(const mjModel* m, mjbrContext* con, int fontscale) {
                 *con->context_heap, *init_graph_builder, *con->sg_context),
             *con->context_heap, *init_graph_builder, *con->sg_context);
 
-    for (int i = 0, ngeom = m->ngeom; i < ngeom; ++i) {
-        std::cerr << i << ": " << m->geom_type[i] << std::endl;
-    }
-
+    makeTextures(m, con,
+                 *con->context_heap, *init_graph_builder);
+    makeMaterials(m, con,
+                  *con->context_heap, *init_graph_builder);
     makePlanes(m, con,
                *con->context_heap, *init_graph_builder);
     makeMeshes(m, con,
@@ -656,6 +792,96 @@ makeModel(const mjvGLCamera* cam, const mjvScene* scn, const mjbrContext* con,
         Eigen::Array4f specular = { 1.0f, 1.0f, 1.0f, geom->specular };
         Eigen::Array4f emissive = { geom->emission + ambient[0], geom->emission + ambient[1], geom->emission + ambient[2], 0.0 };
 
+        //
+        //auto texid = con->mat_texid[mjNTEXROLE * geom->matid + mjTEXROLE_RGB];
+
+        bourbon::RefPtr<bourbon::TextureMap> baseColor_texture;
+
+        if (geom->matid >= 0) {
+            if (auto texture = con->material_textures[mjNTEXROLE * geom->matid + mjTEXROLE_RGB]; texture) {
+                if (texture.texture()->textureType() == MTL::TextureType2D) {
+                    bourbon::RefPtr<bourbon::TextureCoordMap2D> coord_map;
+
+                    if (!geom->texcoord) {
+                        std::array<float, 2> scl = con->material_texture_repeats[geom->matid];
+
+                        if (geom->dataid >= 0) {
+                            if (geom->size[0] > 0) {
+                                scl[0] = scl[0] / mju_max(mjMINVAL, geom->size[0]);
+                            }
+
+                            if (geom->size[1] > 0) {
+                                scl[1] = scl[1] / mju_max(mjMINVAL, geom->size[1]);
+                            }
+                        }
+
+                        if (con->material_texture_uniforms[geom->matid]) {
+                            if (geom->size[0] > 0) {
+                                scl[0] = scl[0] * geom->size[0];
+                            }
+
+                            if (geom->size[1] > 0) {
+                                scl[1] = scl[1] * geom->size[1];
+                            }
+                        }
+
+                        Eigen::Matrix4f planes;
+
+                        planes.row(0) = Eigen::Vector4f { 0.5f * scl[0],  0,             0, -0.5f };
+                        planes.row(1) = Eigen::Vector4f { 0,             -0.5f * scl[1], 0, -0.5f };
+                        planes.row(2) = Eigen::Vector4f::Zero();
+                        planes.row(3) = Eigen::Vector4f::Zero();
+
+                        coord_map = bourbon::PlanarCoordMap::Create(
+                            {
+                                .transform = planes
+                            },
+                            heap, graph_builder, *con->sg_context);
+                    }
+
+                    baseColor_texture = bourbon::TextureMap2D::Create({
+                        .source = texture,
+                        {
+                            .wrap = { MTL::SamplerAddressModeRepeat, MTL::SamplerAddressModeRepeat }
+                        },
+                        .coord_map = coord_map
+                    },
+                    heap, graph_builder, *con->sg_context);
+                }
+                else if (texture.texture()->textureType() == MTL::TextureTypeCube) {
+                    bourbon::RefPtr<bourbon::TextureCoordMap3D> coord_map;
+
+                    std::array<float, 3> scl = { 1, 1, 1 };
+
+                    if (con->material_texture_uniforms[geom->matid]) {
+                        scl = { geom->size[0], geom->size[1], geom->size[2] };
+                    }
+
+                    Eigen::Matrix4f transform;
+
+                    transform.row(0) = Eigen::Vector4f { scl[0], 0.0, 0.0, 0.0 };
+                    transform.row(1) = Eigen::Vector4f { 0.0, scl[1], 0.0, 0.0 };
+                    transform.row(2) = Eigen::Vector4f { 0.0, 0.0, scl[2], 0.0 };
+                    transform.row(3) = Eigen::Vector4f::Zero();
+
+                    coord_map = bourbon::TransformCoordMap3D::Create(
+                        {
+                            .transform = transform
+                        },
+                        heap, graph_builder, *con->sg_context);
+
+                    baseColor_texture = bourbon::CubeTextureMap::Create({
+                        .source = texture,
+                        {
+                            .wrap = { MTL::SamplerAddressModeClampToEdge, MTL::SamplerAddressModeClampToEdge }
+                        },
+                        .coord_map = coord_map
+                    },
+                    heap, graph_builder, *con->sg_context);
+                }
+            }
+        }
+
         auto material = bourbon::Material::Create(
             bxdf,
             bourbon::Pattern::Create(
@@ -664,7 +890,7 @@ makeModel(const mjvGLCamera* cam, const mjvScene* scn, const mjbrContext* con,
                   { bourbon::Token::Get("roughness"), &roughness },
                   { bourbon::Token::Get("specular"), &specular },
                   { bourbon::Token::Get("emissive"), &emissive } },
-                { },
+                { { bourbon::Token::Get("baseColorMap"), baseColor_texture } },
                 bourbon::SemiTransparencyKind::Opaque,
                 heap, graph_builder, *con->sg_context),
             heap, graph_builder, *con->sg_context);

@@ -11,6 +11,7 @@
 #include <BourbonSG/Shape.h>
 
 #include <BourbonCore/CoreContext.h>
+#include <BourbonCore/DeviceImage.h>
 #include <BourbonCore/RefPtr.h>
 #include <BourbonCore/TaskHeap.h>
 
@@ -33,6 +34,10 @@ struct mjbrContext {
     std::unique_ptr<bourbon::IndirectDraws>            indirect_draws;
 
     bourbon::RefPtr<bourbon::Material>           default_material;
+
+    std::vector<bourbon::ManagedDeviceImage<2>>  textures, material_textures;
+    std::vector<bool>                            material_texture_uniforms;
+    std::vector<std::array<float, 2>>            material_texture_repeats;
 
     bourbon::RefPtr<bourbon::Shape>              sphere,
                                                  sphere_top,
