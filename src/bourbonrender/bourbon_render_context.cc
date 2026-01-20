@@ -572,7 +572,7 @@ void makeBuiltin(const mjModel* m, mjbrContext* con,
 void mjbr_initContext(const mjModel* m, mjbrContext* con, int fontscale) {
     con->shadow_clip  = m->stat.extent * m->vis.map.shadowclip;
     con->shadow_scale = m->vis.map.shadowscale;
-    con->shadow_size  = 2048 /*m->vis.quality.shadowsize*/;
+    con->shadow_size  = m->vis.quality.shadowsize;
 
     auto init_graph = bourbon::TaskGraph::Create(*con->core_context);
     auto init_graph_builder = std::make_unique<bourbon::TaskGraphBuilder>(*init_graph, *con->core_context);
@@ -690,8 +690,10 @@ makeModel(const mjvGLCamera* cam, const mjvScene* scn, const mjbrContext* con,
         switch (light->type) {
             case mjtLightType::mjLIGHT_SPOT: {
                 light_source = bourbon::SpotLight::Create({
+                    .intensity = 1.5,
                     .color = { light->diffuse[0], light->diffuse[1], light->diffuse[2] },
-                    .coneangle = light->cutoff * con->shadow_scale
+                    .attenuation = { light->attenuation[0], light->attenuation[1], light->attenuation[2] },
+                    .coneangle = light->cutoff * 2.0f
                 },
                 heap, graph_builder, *con->sg_context);
 
@@ -699,15 +701,18 @@ makeModel(const mjvGLCamera* cam, const mjvScene* scn, const mjbrContext* con,
                     shadow_source = bourbon::DirectionalShadow::Create(
                         bourbon::DirectionalShadow::SpotParams {
                             .size = (unsigned)con->shadow_size,
-                            .coneangle = light->cutoff,
+                            .intensity = 0.5,
+                            .coneangle = light->cutoff * con->shadow_scale * 2.0f,
                             .near = cam->frustum_near, .far = cam->frustum_far,
-                            .bias = { 0.0, 0.1 }
+                            .bias = { 0.0, 0.001 },
+                            .offset = { 0.005, 0.05 }
                         },
                     heap, graph_builder, *con->sg_context);
                 }
             } break;
             case mjtLightType::mjLIGHT_DIRECTIONAL: {
                 light_source = bourbon::DistantLight::Create({
+                    .intensity = 1.5,
                     .color = { light->diffuse[0], light->diffuse[1], light->diffuse[2] },
                 },
                 heap, graph_builder, *con->sg_context);
@@ -716,15 +721,18 @@ makeModel(const mjvGLCamera* cam, const mjvScene* scn, const mjbrContext* con,
                     shadow_source = bourbon::DirectionalShadow::Create(
                         bourbon::DirectionalShadow::DistantParams {
                             .size = (unsigned)con->shadow_size,
+                            .intensity = 0.5,
                             .width = con->shadow_clip * 2.0f, .height = con->shadow_clip * 2.0f,
                             .near = cam->frustum_near, .far = cam->frustum_far,
-                            .bias = { 0.0, 0.1 }
+                            .bias = { 0.0, 0.001 },
+                            .offset = { 0.005, 0.05 }
                         },
                     heap, graph_builder, *con->sg_context);
                 }
             } break;
             case mjtLightType::mjLIGHT_POINT: {
                 light_source = bourbon::PointLight::Create({
+                    .intensity = 1.5,
                     .color = { light->diffuse[0], light->diffuse[1], light->diffuse[2] },
                 },
                 heap, graph_builder, *con->sg_context);
@@ -733,8 +741,10 @@ makeModel(const mjvGLCamera* cam, const mjvScene* scn, const mjbrContext* con,
                     shadow_source = bourbon::OmniDirectionalShadow::Create(
                         bourbon::OmniDirectionalShadow::Params {
                             .size = (unsigned)con->shadow_size,
+                            .intensity = 0.5,
                             .near = cam->frustum_near, .far = cam->frustum_far,
-                            .bias = { 0.0, 0.1 }
+                            .bias = { 0.0, 0.001 },
+                            .offset = { 0.005, 0.05 }
                         },
                     heap, graph_builder, *con->sg_context);
                 }
@@ -788,9 +798,22 @@ makeModel(const mjvGLCamera* cam, const mjvScene* scn, const mjbrContext* con,
 
         //
         Eigen::Array4f rgba = { geom->rgba[0], geom->rgba[1], geom->rgba[2], geom->rgba[3] };
-        float roughness = 1.0 - geom->shininess;
-        Eigen::Array4f specular = { 1.0f, 1.0f, 1.0f, geom->specular };
-        Eigen::Array4f emissive = { geom->emission + ambient[0], geom->emission + ambient[1], geom->emission + ambient[2], 0.0 };
+
+        float shininess = std::clamp(
+            geom->shininess * 128.0f,
+            0.0f, 128.0f);
+        float roughness = std::clamp(
+            std::powf(2.0 / (shininess + 2.0f), 0.25f),
+            0.0f, 1.0f);
+
+        float metallic = 0.0;
+        float ior = 1.5;
+
+        float s = std::clamp(
+            geom->specular, 0.0f, 1.0f);
+        Eigen::Array4f specular = { s * 2.0f, s * 2.0f, s * 2.0f, 1.0f };
+
+        Eigen::Array4f emissive = { geom->emission * geom->rgba[0], geom->emission * geom->rgba[1], geom->emission * geom->rgba[2], 0.0 };
 
         //
         //auto texid = con->mat_texid[mjNTEXROLE * geom->matid + mjTEXROLE_RGB];
@@ -888,6 +911,8 @@ makeModel(const mjvGLCamera* cam, const mjvScene* scn, const mjbrContext* con,
                 *pattern,
                 { { bourbon::Token::Get("baseColor"), &rgba },
                   { bourbon::Token::Get("roughness"), &roughness },
+                  { bourbon::Token::Get("metallic"), &metallic },
+                  { bourbon::Token::Get("ior"), &ior },
                   { bourbon::Token::Get("specular"), &specular },
                   { bourbon::Token::Get("emissive"), &emissive } },
                 { { bourbon::Token::Get("baseColorMap"), baseColor_texture } },
