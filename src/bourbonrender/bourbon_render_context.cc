@@ -1208,7 +1208,8 @@ void mjbr_render(
         *frame_graph_builder);
 
     shadow_pass->render(
-        camera.get(), con->world.get(),
+        con->world.get(),
+        con->indirect_draws.get(),
         depth_and_bxdf_buffer.get(),
         *frame_heap, *frame_graph_builder);
 
