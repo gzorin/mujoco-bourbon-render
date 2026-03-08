@@ -14,6 +14,7 @@
 #include <BourbonRenderer/Passes/ShadowPass.h>
 #include <BourbonRenderer/World.h>
 
+#include <BourbonSG/Camera.h>
 #include <BourbonSG/IdentityTransformer.h>
 #include <BourbonSG/LightSources/DistantLight.h>
 #include <BourbonSG/LightSources/PointLight.h>
@@ -23,8 +24,9 @@
 #include <BourbonSG/Material.h>
 #include <BourbonSG/Model.h>
 #include <BourbonSG/Pattern.h>
+#include <BourbonSG/Projections/MatrixProjection.h>
+#include <BourbonSG/ShadowSources/CubeShadow.h>
 #include <BourbonSG/ShadowSources/DirectionalShadow.h>
-#include <BourbonSG/ShadowSources/OmniDirectionalShadow.h>
 #include <BourbonSG/Shapes/Polygons.h>
 #include <BourbonSG/Shapes/Quadric.h>
 #include <BourbonSG/Shapes/SDF3D.h>
@@ -41,7 +43,9 @@
 
 #include <BourbonCore/CommandBuffer.h>
 #include <BourbonCore/DeviceImage.h>
+#include <BourbonCore/PersistentHeap.h>
 #include <BourbonCore/Resources.h>
+#include <BourbonCore/TransientHeap.h>
 
 #include <BourbonMath/Matrices.cpp>
 
@@ -66,7 +70,7 @@ mjbrContext* mjbr_createContext(
     context->renderer_context = std::make_unique<bourbon::RendererContext>(
         *context->core_context, *context->sg_context);
 
-    context->context_heap = std::make_unique<bourbon::TaskHeap>(*context->core_context);
+    context->context_heap = std::make_unique<bourbon::PersistentHeap>(*context->core_context);
 
     context->world = bourbon::World::Create(*context->renderer_context);
     context->bxdf_integration_pipelines = bourbon::BXDFIntegrationPipelines::Create(*context->renderer_context);
@@ -738,8 +742,8 @@ makeModel(const mjvGLCamera* cam, const mjvScene* scn, const mjbrContext* con,
                 heap, graph_builder, *con->sg_context);
 
                 if (light->castshadow) {
-                    shadow_source = bourbon::OmniDirectionalShadow::Create(
-                        bourbon::OmniDirectionalShadow::Params {
+                    shadow_source = bourbon::CubeShadow::Create(
+                        bourbon::CubeShadow::Params {
                             .size = (unsigned)con->shadow_size,
                             .intensity = 0.5,
                             .near = cam->frustum_near, .far = cam->frustum_far,
@@ -1068,9 +1072,9 @@ radians(float d) {
     return d * M_PI / 180.0f;
 }
 
-bourbon::DevicePtr<bourbon::Camera, bourbon::DeviceStorage::Managed>
-makeCamera(mjrRect viewport, const mjvGLCamera* cam,
-           const mjbrContext* con) {
+bourbon::RefPtr<bourbon::Camera>
+makeCamera(mjrRect viewport, const mjvGLCamera* cam, const mjbrContext* con,
+           bourbon::TaskHeap& heap, bourbon::TaskGraphBuilder& graph_builder) {
     float halfwidth = cam->frustum_width ? cam->frustum_width
         : 0.5f * (float)viewport.width / (float)viewport.height *
                     (cam->frustum_top - cam->frustum_bottom);
@@ -1101,26 +1105,21 @@ makeCamera(mjrRect viewport, const mjvGLCamera* cam,
             cam->frustum_far).matrix();
     }
 
-    ndc_to_window = bourbon::NDCToWindow(
-        Eigen::Array<unsigned, 2, 1> { viewport.width, viewport.height });
-
-    auto camera = bourbon::New<bourbon::Camera, bourbon::DeviceStorage::Managed>(*con->core_context);
-
-    *camera = {
-        .world_to_eye = {
-            world_to_eye, world_to_eye.inverse()
-        },
-        .eye_to_clip = {
+    bourbon::RefPtr<bourbon::Projection> projection = bourbon::MatrixProjection::Create(
+        bourbon::Transformation<bourbon::Space::Eye, bourbon::Space::Clip> {
             eye_to_clip, eye_to_clip.inverse()
         },
-        .ndc_to_window = {
-            ndc_to_window, ndc_to_window.inverse()
+        heap, graph_builder, *con->sg_context);
+
+    auto camera = bourbon::Camera::Create(
+        {
+            .world_to_eye = {
+                world_to_eye, world_to_eye.inverse()
+            },
+            .extent = { viewport.width, viewport.height },
+            .projection = projection
         },
-        .extent = {
-            viewport.width, viewport.height
-        }
-    };
-    camera.setModified();
+        heap, graph_builder, *con->sg_context);
 
     return camera;
 }
@@ -1130,7 +1129,7 @@ void mjbr_render(
     mjrRect viewport,
     mjvScene* scn,
     const mjbrContext* con) {
-    auto frame_heap = std::make_unique<bourbon::TaskHeap>(*con->core_context);
+    auto frame_heap = std::make_unique<bourbon::TransientHeap>(*con->core_context);
     auto frame_graph = bourbon::TaskGraph::Create(*con->core_context);
     auto frame_graph_builder = std::make_unique<bourbon::TaskGraphBuilder>(*frame_graph, *con->core_context);
 
@@ -1142,8 +1141,7 @@ void mjbr_render(
         *frame_heap, *frame_graph_builder);
 
     // Build camera:
-    auto camera_buffer = makeCamera(viewport, &cam, con);
-    auto camera = bourbon::NewResource<bourbon::Camera, bourbon::DeviceStorage::Private>(camera_buffer);
+    auto camera = makeCamera(viewport, &cam, con, *frame_heap, *frame_graph_builder);
 
     // Update world:
     con->world->update(*model, *frame_heap, *frame_graph_builder);
