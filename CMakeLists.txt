@@ -13,4 +13,5 @@ find_package(Bourbon REQUIRED CONFIG)
 find_package(glfw3 REQUIRED CONFIG)
 
 add_subdirectory(src/bourbonrender)
+add_subdirectory(src/imgui)
 add_subdirectory(sample)
