@@ -2,6 +2,10 @@
 #include <mujoco/mujoco.h>
 #include <mujoco/mjbourbonrender.h>
 
+#include <imgui.h>
+#include <imgui_impl_glfw.h>
+#include <imgui_impl_metalcpp.h>
+
 #define GLFW_INCLUDE_NONE
 #include <GLFW/glfw3.h>
 
@@ -47,6 +51,10 @@ void keyboard(GLFWwindow* window, int key, int scancode, int act, int mods) {
 
 // mouse button callback
 void mouse_button(GLFWwindow* window, int button, int act, int mods) {
+    if (ImGui::GetIO().WantCaptureMouse) {
+        return;
+    }
+
     // update button state
     button_left = (glfwGetMouseButton(window, GLFW_MOUSE_BUTTON_LEFT)==GLFW_PRESS);
     button_middle = (glfwGetMouseButton(window, GLFW_MOUSE_BUTTON_MIDDLE)==GLFW_PRESS);
@@ -59,6 +67,10 @@ void mouse_button(GLFWwindow* window, int button, int act, int mods) {
 
 // mouse move callback
 void mouse_move(GLFWwindow* window, double xpos, double ypos) {
+    if (ImGui::GetIO().WantCaptureMouse) {
+        return;
+    }
+
     // no buttons down: nothing to do
     if (!button_left && !button_middle && !button_right) {
         return;
@@ -125,6 +137,7 @@ int main(int argc, const char** argv) {
     }
 
     glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
+    glfwWindowHint(GLFW_COCOA_RETINA_FRAMEBUFFER, GLFW_TRUE);
     GLFWwindow* window = glfwCreateWindow(1200, 900, "Demo", NULL, NULL);
 
     MTL::shared_ptr<MTL::Device> metal_device(
@@ -156,6 +169,30 @@ int main(int argc, const char** argv) {
     glfwSetMouseButtonCallback(window, mouse_button);
     glfwSetScrollCallback(window, scroll);
 
+    // ImGui
+    IMGUI_CHECKVERSION();
+    ImGui::CreateContext();
+    ImGuiIO& io = ImGui::GetIO(); (void)io;
+    ImGui::StyleColorsDark();
+
+    ImGui_ImplGlfw_InitForOther(window, true);
+    ImGui_ImplMetalCPP_Init(metal_device.get());
+
+    MTL::shared_ptr<MTL::RenderPassDescriptor> ui_pass_descriptor =
+        MTL::make_owned<MTL::RenderPassDescriptor>(
+            MTL::RenderPassDescriptor::renderPassDescriptor());
+
+    std::vector<std::string_view> actuator_names(m->nu);
+    for (int i = 0; i < m->nu; ++i) {
+        actuator_names[i] = std::string_view(m->names + m->name_actuatoradr[i]);
+    }
+
+    std::vector<float> ctrl(m->nu);
+
+    std::copy(
+        d->ctrl, d->ctrl + m->nu,
+        ctrl.data());
+
     while (!glfwWindowShouldClose(window)) {
         // advance interactive simulation for 1/60 sec
         //  Assuming MuJoCo can simulate faster than real-time, which it usually can,
@@ -169,6 +206,35 @@ int main(int argc, const char** argv) {
         MTL::shared_ptr<CA::MetalDrawable> drawable(
             metal_layer->nextDrawable());
 
+        MTL::shared_ptr<MTL::CommandBuffer> command_buffer =
+            MTL::make_owned(command_queue->commandBuffer());
+
+        // update UI and render
+        auto ui_color_attachment = ui_pass_descriptor->colorAttachments()->object(0);
+        ui_color_attachment->setClearColor(MTL::ClearColor::Make(0, 0, 0, 1));
+        ui_color_attachment->setTexture(drawable->texture());
+        ui_color_attachment->setLoadAction(MTL::LoadActionLoad);
+        ui_color_attachment->setStoreAction(MTL::StoreActionStore);
+
+        auto ui_encoder = MTL::make_owned(
+            command_buffer->renderCommandEncoder(ui_pass_descriptor.get()));
+
+        ImGui_ImplMetalCPP_NewFrame(ui_pass_descriptor.get());
+        ImGui_ImplGlfw_NewFrame();
+        ImGui::NewFrame();
+
+        ImGui::Begin("Actuators");
+
+        for (int i = 0; i < m->nu; ++i) {
+            ImGui::SliderFloat(actuator_names[i].data(), &ctrl[i], m->actuator_ctrlrange[2*i], m->actuator_ctrlrange[2*i+1]);
+        }
+
+        ImGui::End();
+
+        std::copy(
+            ctrl.data(), ctrl.data() + m->nu,
+            d->ctrl);
+
         // get framebuffer viewport
         auto layer_size = metal_layer->drawableSize();
         mjrRect viewport = {0, 0, (int)layer_size.width, (int)layer_size.height};
@@ -176,6 +242,13 @@ int main(int argc, const char** argv) {
         // update scene and render
         mjv_updateScene(m, d, &opt, NULL, &cam, mjCAT_ALL, &scn);
         mjbr_render(drawable->texture(), viewport, &scn, con);
+
+        ImGui::Render();
+        ImGui_ImplMetalCPP_RenderDrawData(ImGui::GetDrawData(), command_buffer.get(), ui_encoder.get());
+
+        ui_encoder->endEncoding();
+
+        command_buffer->commit();
 
         // swap Metal buffers
         drawable->present();
